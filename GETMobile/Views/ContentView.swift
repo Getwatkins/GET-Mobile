@@ -16,6 +16,7 @@ struct ContentView: View {
     private var hslLogger: HslLoggerSession { app.hslLogger }
     private var didLogger: DidLoggerSession { app.didLogger }
     private var diagnostics: DiagnosticsSession { app.diagnostics }
+    private var udsExplorer: UdsExplorerSession { app.udsExplorer }
 
     private var demoModeActive: Bool {
         get { app.demoModeActive }
@@ -125,6 +126,12 @@ struct ContentView: View {
         case .diagnostics:
             if let transport = screenTransport {
                 DiagnosticsView(diag: diagnostics, gaugeSession: session, transport: transport)
+            } else {
+                EmptyView()
+            }
+        case .udsExplorer:
+            if let transport = screenTransport {
+                UdsExplorerView(explorer: udsExplorer, gaugeSession: session, transport: transport)
             } else {
                 EmptyView()
             }

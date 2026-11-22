@@ -226,3 +226,19 @@ the Team). Same 7-day expiry applies either way on a free account.
   PUT/Engine Speed/MAP + 3 blanks every time, matching the Windows app's
   defaults).
 - **Password/auth verification** against real hardware, per the caveat above.
+
+## Read-only UDS Explorer (MD1 investigation)
+
+The Diagnostics screen now links to **UDS Explorer**. It can issue individual
+ReadDataByIdentifier (0x22) requests, scan a bounded hexadecimal DID range,
+and repeat-read one DID with a 500 ms pause after each response. Each transaction records the
+module address pair, raw request/response bytes, result/NRC, timestamp, and
+response duration. Use **Export UDS Diagnostic Report** to share the session.
+
+The presets are Engine ECU (`TX 0x7E0` / `RX 0x7E8`) and Secondary module
+(`TX 0x7E1` / `RX 0x7E9`). The second preset is intentionally not labelled as
+a TCU because its identity has not yet been confirmed. The explorer only uses
+UDS service 0x22 and does not enter another diagnostic session, write data,
+clear DTCs, perform security access, or flash the ECU. GitHub Actions remains
+the iOS build environment; push the updated source to `main` to trigger the
+existing Build iOS IPA workflow.

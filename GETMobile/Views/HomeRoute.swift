@@ -8,6 +8,7 @@ enum HomeRoute: Hashable {
     case gauges
     case logging
     case diagnostics
+    case udsExplorer
     case flash
     case performance
     case hslDatalog

@@ -24,6 +24,7 @@ struct DiagnosticsView: View {
                     .disabled(diag.isBusy)
                 controls
                 identifyButton
+                udsExplorerLink
                 messages
                 identificationSection
                 resultsSection
@@ -103,6 +104,25 @@ struct DiagnosticsView: View {
             .disabled(!diag.canRun)
         }
         .opacity(diag.canRun ? 1 : 0.5)
+    }
+
+    private var udsExplorerLink: some View {
+        NavigationLink(value: HomeRoute.udsExplorer) {
+            HStack {
+                Image(systemName: "waveform.path.ecg")
+                Text("Open UDS Explorer")
+                Spacer()
+                Image(systemName: "chevron.right")
+            }
+            .font(.system(size: 13, weight: .bold))
+            .frame(maxWidth: .infinity)
+            .padding(11)
+            .background(GETTheme.panelBackground)
+            .foregroundColor(GETTheme.gold)
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(GETTheme.gold.opacity(0.7), lineWidth: 1))
+            .cornerRadius(6)
+        }
+        .disabled(diag.isBusy)
     }
 
     private var identifyButton: some View {
