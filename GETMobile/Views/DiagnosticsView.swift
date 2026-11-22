@@ -25,6 +25,7 @@ struct DiagnosticsView: View {
                 controls
                 identifyButton
                 udsExplorerLink
+                obdReferenceLink
                 messages
                 identificationSection
                 resultsSection
@@ -120,6 +121,25 @@ struct DiagnosticsView: View {
             .background(GETTheme.panelBackground)
             .foregroundColor(GETTheme.gold)
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(GETTheme.gold.opacity(0.7), lineWidth: 1))
+            .cornerRadius(6)
+        }
+        .disabled(diag.isBusy)
+    }
+
+    private var obdReferenceLink: some View {
+        NavigationLink(value: HomeRoute.obdReference) {
+            HStack {
+                Image(systemName: "gauge.with.dots.needle.67percent")
+                Text("Open Generic OBD-II Reference")
+                Spacer()
+                Image(systemName: "chevron.right")
+            }
+            .font(.system(size: 13, weight: .bold))
+            .frame(maxWidth: .infinity)
+            .padding(11)
+            .background(GETTheme.panelBackground)
+            .foregroundColor(GETTheme.amber)
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(GETTheme.amber.opacity(0.7), lineWidth: 1))
             .cornerRadius(6)
         }
         .disabled(diag.isBusy)

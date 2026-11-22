@@ -46,6 +46,28 @@ enum Elm327Protocol {
         [String(format: "ATSH%03X", txID), String(format: "ATCRA%03X", rxID)]
     }
 
+    /// Extracts a Mode 01 positive response (41 <PID> ...) from ELM text.
+    /// Searching for the service/PID byte sequence avoids assuming that the
+    /// optional three-digit CAN header is byte-aligned in the ASCII stream.
+    static func extractObdResponse(from raw: String, pid: UInt8) -> Data? {
+        let hex = raw.filter { $0.isHexDigit }.uppercased()
+        let marker = String(format: "41%02X", pid)
+        guard let range = hex.range(of: marker) else { return nil }
+        let tail = hex[range.upperBound...]
+        guard tail.count >= 2 else { return nil }
+        let evenCount = tail.count - (tail.count % 2)
+        let payload = tail.prefix(evenCount)
+        var bytes: [UInt8] = []
+        var index = payload.startIndex
+        while index < payload.endIndex {
+            let next = payload.index(index, offsetBy: 2)
+            guard let byte = UInt8(payload[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        return Data([0x41, pid] + bytes)
+    }
+
     /// Pulls the UDS response bytes back out of whatever the adapter sent.
     /// Strips everything that isn't a hex character (handles the '>' prompt,
     /// stray CR/LF, and an optional "7E8" header prefix if ATH1 kept it),

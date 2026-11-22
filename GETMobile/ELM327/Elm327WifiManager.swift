@@ -91,6 +91,10 @@ final class Elm327WifiManager: NSObject, ObservableObject, UdsTransport {
             currentRxID = rxID
         }
         let raw = try await sendLine(Elm327Protocol.requestLine(for: payload), timeoutSeconds: timeoutSeconds)
+        if payload.count == 2, payload[0] == 0x01,
+           let obd = Elm327Protocol.extractObdResponse(from: raw, pid: payload[1]) {
+            return obd
+        }
         guard let data = Elm327Protocol.extractUdsResponse(from: raw) else { throw Elm327Error.malformedResponse }
         return data
     }

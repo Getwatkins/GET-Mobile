@@ -24,6 +24,7 @@ final class AppModel: ObservableObject {
     let didLogger = DidLoggerSession()
     let diagnostics = DiagnosticsSession()
     let udsExplorer = UdsExplorerSession()
+    let obdReference = ObdReferenceSession()
     let performance = PerformanceSession()
 
     @Published var activeKind: ConnectionKind?
@@ -45,6 +46,7 @@ final class AppModel: ObservableObject {
         subscribe(to: didLogger)
         subscribe(to: diagnostics)
         subscribe(to: udsExplorer)
+        subscribe(to: obdReference)
     }
 
     private func subscribe<O: ObservableObject>(to child: O) {
@@ -93,6 +95,7 @@ final class AppModel: ObservableObject {
         session.stopLive()
         diagnostics.reset()
         udsExplorer.reset()
+        obdReference.reset()
         session.detach()
         switch activeKind {
         case .esp32Bridge: bridge.disconnect()

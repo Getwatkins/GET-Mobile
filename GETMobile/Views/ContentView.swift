@@ -17,6 +17,7 @@ struct ContentView: View {
     private var didLogger: DidLoggerSession { app.didLogger }
     private var diagnostics: DiagnosticsSession { app.diagnostics }
     private var udsExplorer: UdsExplorerSession { app.udsExplorer }
+    private var obdReference: ObdReferenceSession { app.obdReference }
 
     private var demoModeActive: Bool {
         get { app.demoModeActive }
@@ -132,6 +133,12 @@ struct ContentView: View {
         case .udsExplorer:
             if let transport = screenTransport {
                 UdsExplorerView(explorer: udsExplorer, gaugeSession: session, transport: transport)
+            } else {
+                EmptyView()
+            }
+        case .obdReference:
+            if let transport = screenTransport {
+                ObdReferenceView(session: obdReference, gaugeSession: session, transport: transport)
             } else {
                 EmptyView()
             }
