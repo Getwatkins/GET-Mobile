@@ -13,6 +13,12 @@ struct CommonDidEntry: Identifiable, Hashable {
     let signed: Bool
     let progMin: Double
     let progMax: Double
+    /// Index of the first byte of the value inside the DID payload (after the
+    /// echoed DID). 0 for every Simos18 entry. Multi-field OBD-mirror DIDs
+    /// (e.g. MG1CS002 F487/F470) start with a "supported" bit-field byte, so
+    /// their value lives further in. Declared last, with a default, so every
+    /// existing memberwise initialiser call keeps compiling unchanged.
+    var byteOffset: Int = 0
 
     // AFR/Boost-Vacuum deliberately share a DID with Lambda/MAP (same raw
     // reading, different display conversion), so `did` can't be used as a
@@ -28,10 +34,15 @@ struct CommonDidEntry: Identifiable, Hashable {
 }
 
 enum CommonDidCatalog {
+    /// The catalog for the ECU family currently selected in the app
+    /// (`EcuFamily.current`). Every gauge/logger/performance lookup goes
+    /// through this, so switching family switches the whole app's channel list.
+    static var all: [CommonDidEntry] { EcuFamily.current.catalog }
+
     /// Every named, non-virtual (real 2-byte DID) row from parameters_22.csv,
     /// plus the AFR/Boost-Vacuum entries derived from Lambda/MAP - identical
     /// set to what the Windows app's CommonDidCatalog.All builds, sorted by name.
-    static let all: [CommonDidEntry] = {
+    static let simos18Entries: [CommonDidEntry] = {
         (csvEntries + derivedEntries).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }()
 

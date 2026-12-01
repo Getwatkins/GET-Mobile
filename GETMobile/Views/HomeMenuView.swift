@@ -42,6 +42,8 @@ struct HomeMenuView: View {
                         .background(GETTheme.amber)
                 }
 
+                ecuFamilyPicker
+
                 // Fixed-width columns matching tileWidth exactly (rather than
                 // .flexible()) so there's no rounding gap between the two
                 // columns or at the screen edges.
@@ -58,10 +60,17 @@ struct HomeMenuView: View {
                         // Always shown, including Demo mode, so every screen can be
                         // viewed with no vehicle (Demo uses a stub transport that
                         // can't reach an ECU).
-                        tile(title: "Flash ECU", imageName: "IconFlash", tint: GETTheme.warningRed) {
+                        // Flashing is Simos18/DSG-only. On any other ECU family the
+                        // tile stays visible but inert so nobody can point the Simos
+                        // flash path at the wrong ECU.
+                        tile(title: session.family.supportsFlash ? "Flash ECU" : "Flash ECU\n(not available for \(session.family.shortTitle))",
+                             imageName: "IconFlash", tint: GETTheme.warningRed) {
+                            guard session.family.supportsFlash else { return }
                             session.stopLive()
                             path.append(.flash)
                         }
+                        .opacity(session.family.supportsFlash ? 1 : 0.35)
+                        .disabled(!session.family.supportsFlash)
 
                         tile(title: "Diagnostics", imageName: "IconDiag", tint: GETTheme.gold) {
                             session.stopLive()
@@ -96,6 +105,45 @@ struct HomeMenuView: View {
         .navigationTitle("GET Mobile")
         .navigationBarTitleDisplayMode(.inline)
         .withTopLogo()
+    }
+
+    /// Chooses which ECU family the gauges, loggers and catalog are built for.
+    private var ecuFamilyPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("ECU family").foregroundColor(.gray).font(.system(size: 13))
+                Spacer()
+                Menu {
+                    ForEach(EcuFamily.allCases) { family in
+                        Button {
+                            session.selectFamily(family)
+                        } label: {
+                            if family == session.family {
+                                Label(family.title, systemImage: "checkmark")
+                            } else {
+                                Text(family.title)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(session.family.title)
+                            .font(.system(size: 14, weight: .semibold))
+                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 11))
+                    }
+                    .foregroundColor(GETTheme.amber)
+                }
+            }
+            Text(session.family.detail)
+                .font(.system(size: 11))
+                .foregroundColor(.gray)
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .background(GETTheme.panelBackground)
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(GETTheme.border, lineWidth: 1))
+        .cornerRadius(6)
+        .padding(.horizontal)
     }
 
     private func tile(title: String, imageName: String, tint: Color, action: @escaping () -> Void) -> some View {

@@ -27,13 +27,19 @@ struct LoggingMenuView: View {
                     .padding(.top, 12)
 
                 LazyVGrid(columns: [GridItem(.fixed(tileWidth), spacing: 0), GridItem(.fixed(tileWidth), spacing: 0)], spacing: 0) {
-                    tile(title: "HSL Datalogger", imageName: "IconHsl", tint: GETTheme.amber) {
+                    // HSL needs the patched Simos application's 0x3E handler, so it is
+                    // only offered for Simos18. Other ECU families use Standard Logger.
+                    tile(title: session.family.supportsHsl ? "HSL Datalogger" : "HSL Datalogger\n(Simos18 only)",
+                         imageName: "IconHsl", tint: GETTheme.amber) {
+                        guard session.family.supportsHsl else { return }
                         // Acquire the ownership lock BEFORE navigating, same as
                         // before: closes the small window where another view
                         // update could restart normal gauge polling.
                         session.beginHslLogging()
                         path.append(.hslDatalog)
                     }
+                    .opacity(session.family.supportsHsl ? 1 : 0.35)
+                    .disabled(!session.family.supportsHsl)
 
                     tile(title: "Standard Logger", imageName: "IconLog", tint: GETTheme.gold) {
                         session.beginHslLogging()

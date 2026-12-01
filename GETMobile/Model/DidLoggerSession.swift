@@ -24,7 +24,7 @@ final class DidLoggerSession: ObservableObject {
     @Published private(set) var startDate: Date?
     @Published private(set) var latestValues: [String: Double] = [:]
     @Published private(set) var samples: [DidLogSample] = []
-    @Published var selectedNames: Set<String> = ["Engine Speed", "MAP", "PUT", "Lambda", "Torque", "Pedal Pos", "IAT", "Coolant Temp"]
+    @Published var selectedNames: Set<String> = EcuFamily.current.defaultLoggerNames
     @Published var lastError: String?
 
     private weak var transport: UdsTransport?
@@ -41,7 +41,17 @@ final class DidLoggerSession: ObservableObject {
         return Date().timeIntervalSince(startDate)
     }
 
+    /// Drops channel names that don't exist in the active ECU family's catalog
+    /// (e.g. "PUT" after switching Simos18 -> MG1CS002) and falls back to that
+    /// family's default channel set if nothing valid is left.
+    func syncSelectionToFamily() {
+        let valid = Set(CommonDidCatalog.all.map(\.name))
+        let kept = selectedNames.intersection(valid)
+        selectedNames = kept.isEmpty ? EcuFamily.current.defaultLoggerNames.intersection(valid) : kept
+    }
+
     func attach(transport: UdsTransport) {
+        syncSelectionToFamily()
         self.stop()
         self.transport = transport
         self.uds = UdsClient(transport: transport)

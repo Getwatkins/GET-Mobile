@@ -6,8 +6,19 @@ import Foundation
 /// rounded to 2 decimal places.
 enum DidValueDecoder {
     static func decode(_ entry: CommonDidEntry, from data: Data) -> (text: String, numeric: Double) {
-        let length = min(entry.length, data.count)
-        let raw = readBigEndianSigned(data, length: length, signed: entry.signed)
+        // `data` is usually a slice (UdsClient returns a suffix), so never index
+        // it directly - drop/prefix always work relative to its own startIndex.
+        let field = Data(data.dropFirst(entry.byteOffset).prefix(entry.length))
+
+        // A field that starts past the end of the payload (or is cut short) must
+        // not decode as a bogus 0. Only reachable for byteOffset > 0 entries;
+        // offset-0 entries keep their original behaviour exactly.
+        if entry.byteOffset > 0, field.count < entry.length {
+            return ("\(entry.name): --", .nan)
+        }
+
+        let length = min(entry.length, field.count)
+        let raw = readBigEndianSigned(field, length: length, signed: entry.signed)
 
         let value: Double
         if let evaluated = try? EquationEvaluator.evaluate(entry.equation, variables: ["x": Double(raw)]) {

@@ -72,6 +72,8 @@ final class GaugeSlot: ObservableObject, Identifiable {
 @MainActor
 final class GaugeSessionViewModel: ObservableObject {
     @Published var slots: [GaugeSlot]
+    /// Which ECU family the gauges/catalog are currently set up for.
+    @Published private(set) var family: EcuFamily = EcuFamily.current
     @Published var isLive = false
     @Published var isDigitalStyle = false
     @Published var lastError: String?
@@ -95,14 +97,20 @@ final class GaugeSessionViewModel: ObservableObject {
     private var isPolling = false
 
     init() {
-        self.slots = [
-            GaugeSlot(defaultName: "AFR"),
-            GaugeSlot(defaultName: "Engine Speed"),
-            GaugeSlot(defaultName: "Boost/Vacuum"),
-            GaugeSlot(defaultName: "Ign Avg"),
-            GaugeSlot(defaultName: "IAT"),
-            GaugeSlot(defaultName: "Oil Temp"),
-        ]
+        self.slots = EcuFamily.current.defaultGaugeNames.map { GaugeSlot(defaultName: $0) }
+    }
+
+    /// Switches the whole app to another ECU family: persists the choice (which
+    /// is what `CommonDidCatalog.all` reads), stops any live polling, and
+    /// rebuilds the six gauges from that family's defaults - a DID picked for
+    /// one ECU is meaningless (usually NRC 0x31) on the other.
+    func selectFamily(_ newFamily: EcuFamily) {
+        guard newFamily != family else { return }
+        stopLive()
+        EcuFamily.current = newFamily
+        family = newFamily
+        slots = newFamily.defaultGaugeNames.map { GaugeSlot(defaultName: $0) }
+        lastError = nil
     }
 
     /// Call once a transport (any of the 3) reports it's ready.

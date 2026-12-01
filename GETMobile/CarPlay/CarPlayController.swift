@@ -198,6 +198,10 @@ final class CarPlayController {
             refresh()
             return
         }
+        guard app.session.family.supportsHsl else {
+            showAlert("HSL logging is only available for Simos18. Use the Standard Logger for \(app.session.family.shortTitle).")
+            return
+        }
         guard let transport = app.activeTransport, !app.demoModeActive else {
             showAlert("Connect to the ECU on the iPhone first. Logging isn't available in demo mode.")
             return
