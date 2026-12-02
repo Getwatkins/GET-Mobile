@@ -113,6 +113,21 @@ final class UdsClient {
     /// DID stripped off). Same external behavior as before this class grew
     /// the rest of the flashing methods - GaugeSession's live-poll loop uses
     /// this unchanged.
+    /// Same request, but with the per-request timeout temporarily swapped out
+    /// instead of using `requestTimeoutSeconds`. Used by live gauge polling: a
+    /// WiFi-bridge transport (GVRET on a Macchina A0) can drop a frame now and
+    /// then, and waiting out the normal 5s timeout for that happens inline,
+    /// inside the same sequential poll loop that updates every other gauge -
+    /// so one dropped frame stalls every gauge after it in that cycle for up
+    /// to 5 extra seconds. Safe to mutate requestTimeoutSeconds and restore it
+    /// here because UdsClient only ever serves one caller's request at a time.
+    func readDataByIdentifier(_ did: UInt16, timeoutSeconds: Double) async throws -> Data {
+        let saved = requestTimeoutSeconds
+        requestTimeoutSeconds = timeoutSeconds
+        defer { requestTimeoutSeconds = saved }
+        return try await readDataByIdentifier(did)
+    }
+
     func readDataByIdentifier(_ did: UInt16) async throws -> Data {
         var didBytes = Data()
         didBytes.append(UInt8((did >> 8) & 0xFF))

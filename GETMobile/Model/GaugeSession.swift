@@ -30,6 +30,7 @@ final class GaugeSlot: ObservableObject, Identifiable {
 
     func applyResponse(_ data: Data) {
         guard let entry = selectedEntry else { return }
+        consecutiveFailures = 0
         let (text, numeric) = DidValueDecoder.decode(entry, from: data)
         displayText = text
         numericValue = numeric
@@ -39,11 +40,33 @@ final class GaugeSlot: ObservableObject, Identifiable {
         }
     }
 
+    /// How many back-to-back misses before this slot actually blanks itself
+    /// and reports up to the session banner. A WiFi-bridge transport (GVRET
+    /// on a Macchina A0) drops the occasional frame under normal operation -
+    /// see GvretWifiManager's own doc comments - and the next poll cycle is
+    /// only ~250ms+request-time away, so a single miss recovers on its own
+    /// well before it's worth flashing "--" and a red error at the person.
+    /// Two in a row (roughly half a second of real signal loss) is treated
+    /// as worth surfacing.
+    private static let failureThreshold = 2
+    private var consecutiveFailures = 0
+
     func applyError(_ message: String) {
         displayText = message
         numericValue = .nan
         observedMin = .nan
         observedMax = .nan
+    }
+
+    /// Records one failed read. Returns true once `failureThreshold` is
+    /// reached (the gauge should now blank and the session should show the
+    /// error banner); returns false for an isolated miss, which is silently
+    /// absorbed - the gauge keeps showing its last known-good value.
+    func recordFailure(_ message: String) -> Bool {
+        consecutiveFailures += 1
+        guard consecutiveFailures >= Self.failureThreshold else { return false }
+        applyError(message)
+        return true
     }
 
     /// Generates a smoothly moving fake value inside this DID's own real
@@ -95,6 +118,14 @@ final class GaugeSessionViewModel: ObservableObject {
     /// like every DID rapid-firing and failing instead of a clean 5-second
     /// wait per request.
     private var isPolling = false
+
+    /// Per-request timeout used only for live gauge polling (Standard Logger,
+    /// UDS Explorer and Diagnostics keep UdsClient's normal 5s/30s - they
+    /// value a correct read over a fast failure). 1.5s is comfortably above
+    /// every round trip seen on either BLE or the GVRET WiFi bridge in
+    /// testing (consistently well under 150ms, multi-frame reads included),
+    /// while cutting the worst case stall from 5s to 1.5s per dropped frame.
+    private static let liveRequestTimeoutSeconds: Double = 1.5
 
     init() {
         self.slots = EcuFamily.current.defaultGaugeNames.map { GaugeSlot(defaultName: $0) }
@@ -214,12 +245,19 @@ final class GaugeSessionViewModel: ObservableObject {
             guard let uds else { continue } // no transport attached yet - shouldn't normally happen outside demo mode
 
             do {
-                let response = try await uds.readDataByIdentifier(entry.did)
+                let response = try await uds.readDataByIdentifier(entry.did, timeoutSeconds: Self.liveRequestTimeoutSeconds)
                 slot.applyResponse(response)
                 lastError = nil
             } catch {
-                slot.applyError("--")
-                lastError = "\(entry.name) (0x\(String(entry.did, radix: 16, uppercase: true))): \(error.localizedDescription)"
+                // A single dropped frame is absorbed (see GaugeSlot.recordFailure) so
+                // it doesn't blank the gauge or flash the banner - only a *sustained*
+                // loss does. And since this loop awaits one slot at a time, the
+                // shortened per-request timeout above keeps one bad request from
+                // stalling every later gauge in this cycle for the full 5s.
+                let message = "\(entry.name) (0x\(String(entry.did, radix: 16, uppercase: true))): \(error.localizedDescription)"
+                if slot.recordFailure("--") {
+                    lastError = message
+                }
             }
         }
     }
