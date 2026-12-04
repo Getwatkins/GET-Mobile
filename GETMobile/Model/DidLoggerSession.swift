@@ -107,6 +107,7 @@ final class DidLoggerSession: ObservableObject {
         sampleCount = 0
         startDate = nil
         lastError = nil
+        consecutiveFailuresByName.removeAll()
     }
 
     func exportCSV() throws -> URL {
@@ -135,6 +136,26 @@ final class DidLoggerSession: ObservableObject {
         return url
     }
 
+    /// Per-channel timeout used only inside the logging loop below. A
+    /// WiFi-bridge transport (GVRET on a Macchina A0) drops the occasional
+    /// frame under normal operation, and with 30-40+ channels in a row,
+    /// multi-frame DIDs (which need 3 CAN frames instead of 1: first frame,
+    /// flow control, consecutive frame) are the ones most likely to eat a
+    /// drop. `attach()`'s own 3.0s connection-level timeout is left alone -
+    /// this only shortens the budget for one DID inside the loop, so a miss
+    /// costs ~1s here instead of the full 3.0s. Measured round trips (even
+    /// multi-frame ones) stay well under 150ms, so 1.0s is a comfortable margin.
+    private static let perChannelTimeoutSeconds: Double = 1.0
+
+    /// How many consecutive misses on the SAME channel before this loop
+    /// actually surfaces `lastError`. One isolated drop leaves that single
+    /// cell blank in the CSV row (unchanged, and already correct - the data
+    /// just wasn't read that cycle) but is otherwise silent, matching the
+    /// same reasoning as GaugeSlot.recordFailure: a lone miss recovers on
+    /// its own well before it's worth flashing an error at the person.
+    private static let errorBannerThreshold = 2
+    private var consecutiveFailuresByName: [String: Int] = [:]
+
     /// One full pass over every selected channel is one CSV row. Each
     /// channel is its own complete request/response round trip - the exact
     /// same pattern GaugeSessionViewModel.pollAllSlots() already uses
@@ -150,15 +171,24 @@ final class DidLoggerSession: ObservableObject {
             for entry in selectedEntries {
                 guard !Task.isCancelled else { return }
                 do {
-                    let response = try await uds.readDataByIdentifier(entry.did)
+                    let response = try await uds.readDataByIdentifier(entry.did, timeoutSeconds: Self.perChannelTimeoutSeconds)
                     let (_, numeric) = DidValueDecoder.decode(entry, from: response)
                     if numeric.isFinite {
                         row[entry.name] = numeric
                     }
+                    consecutiveFailuresByName[entry.name] = 0
                 } catch {
-                    await MainActor.run {
-                        self.lastError = "\(entry.name) (0x\(String(entry.did, radix: 16, uppercase: true))): \(error.localizedDescription)"
+                    let failures = (consecutiveFailuresByName[entry.name] ?? 0) + 1
+                    consecutiveFailuresByName[entry.name] = failures
+                    if failures >= Self.errorBannerThreshold {
+                        let message = "\(entry.name) (0x\(String(entry.did, radix: 16, uppercase: true))): \(error.localizedDescription)"
+                        await MainActor.run {
+                            self.lastError = message
+                        }
                     }
+                    // That channel's cell is left out of `row` for this one CSV
+                    // row (exportCSV already writes a blank cell for a missing
+                    // key) - the row itself still completes and logging continues.
                 }
             }
             guard !Task.isCancelled else { return }
