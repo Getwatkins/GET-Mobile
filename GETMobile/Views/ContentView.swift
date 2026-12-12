@@ -160,6 +160,12 @@ struct ContentView: View {
             } else {
                 EmptyView()
             }
+        case .logViewer:
+            // Reads saved CSVs straight off disk - doesn't touch the ECU at
+            // all, so (unlike every other case above) it works with no
+            // screenTransport/connection, same as reviewing old logs offline
+            // should.
+            LogViewerView()
         }
     }
 

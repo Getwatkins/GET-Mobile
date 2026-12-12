@@ -143,6 +143,59 @@ final class UdsClient {
         return payload.suffix(from: payload.startIndex.advanced(by: 2))
     }
 
+    /// Reads several DIDs in one ISO 14229-1 ReadDataByIdentifier request
+    /// (`22 <did1_hi> <did1_lo> <did2_hi> <did2_lo> ...`) instead of one
+    /// request per DID. Not every ECU accepts this - many return a negative
+    /// response (commonly NRC 0x13 or 0x31) for more than one DID in a
+    /// single request - so callers that don't already know it works should
+    /// treat the first call as a probe and fall back to individual
+    /// `readDataByIdentifier(_:)` calls if this throws.
+    ///
+    /// `rawLengths` must give the full raw response length (after the
+    /// echoed DID, before any `byteOffset`/`length` trimming a gauge does)
+    /// for every DID in `dids` - the response doesn't self-describe each
+    /// block's length, so there's no way to split it correctly without
+    /// already knowing this. Throws ClientError.malformedResponse if the
+    /// response is shorter than expected, or if any echoed DID doesn't match
+    /// what was requested at that position (which would mean our length
+    /// table is wrong for this ECU, not just that combined reads aren't
+    /// supported - either way, not something to silently guess past).
+    func readDataByIdentifiers(_ dids: [UInt16], rawLengths: [UInt16: Int], timeoutSeconds: Double) async throws -> [UInt16: Data] {
+        guard !dids.isEmpty else { return [:] }
+        var requestData = Data()
+        for did in dids {
+            requestData.append(UInt8((did >> 8) & 0xFF))
+            requestData.append(UInt8(did & 0xFF))
+        }
+        let request = UdsPdu.buildRequest(.readDataByIdentifier, data: requestData)
+
+        let saved = requestTimeoutSeconds
+        requestTimeoutSeconds = timeoutSeconds
+        defer { requestTimeoutSeconds = saved }
+        let response = try await sendRequest(request)
+        let (payload, _) = try UdsPdu.parseResponse(.readDataByIdentifier, response, hasSubfunctionEcho: false)
+
+        var offset = payload.startIndex
+        var result: [UInt16: Data] = [:]
+        for did in dids {
+            guard let rawLength = rawLengths[did] else {
+                throw ClientError.malformedResponse("No known raw response length for DID 0x\(String(did, radix: 16, uppercase: true)) - can't split a combined response without it.")
+            }
+            guard payload.distance(from: offset, to: payload.endIndex) >= 2 + rawLength else {
+                throw ClientError.malformedResponse("Combined ReadDataByIdentifier response ran short before DID 0x\(String(did, radix: 16, uppercase: true)).")
+            }
+            let echoedDid = (UInt16(payload[offset]) << 8) | UInt16(payload[payload.index(after: offset)])
+            guard echoedDid == did else {
+                throw ClientError.malformedResponse(String(format: "Combined ReadDataByIdentifier echoed 0x%04X where 0x%04X was expected - DID order/length table mismatch.", echoedDid, did))
+            }
+            let dataStart = payload.index(offset, offsetBy: 2)
+            let dataEnd = payload.index(dataStart, offsetBy: rawLength)
+            result[did] = payload[dataStart..<dataEnd]
+            offset = dataEnd
+        }
+        return result
+    }
+
     func readDataByIdentifierAsAscii(_ did: UInt16) async throws -> String {
         let data = try await readDataByIdentifier(did)
         return String(decoding: data, as: UTF8.self)

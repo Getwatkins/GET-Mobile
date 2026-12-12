@@ -50,7 +50,7 @@ struct GaugeSlotCardView: View {
                 Spacer(minLength: 4)
                 minMaxText(title: "MAX", value: slot.observedMax)
             }
-            .font(GETTheme.monoFont(11, weight: .semibold))
+            .font(GETTheme.monoFont(14, weight: .semibold))
             .frame(maxWidth: .infinity)
 
             HStack(spacing: 5) {
@@ -74,7 +74,7 @@ struct GaugeSlotCardView: View {
             Text(value.isFinite ? format(value) : "--")
                 .foregroundColor(GETTheme.valueWhite)
                 .lineLimit(1)
-                .minimumScaleFactor(0.65)
+                .minimumScaleFactor(0.8)
         }
     }
 

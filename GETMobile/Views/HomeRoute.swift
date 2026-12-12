@@ -14,4 +14,5 @@ enum HomeRoute: Hashable {
     case performance
     case hslDatalog
     case standardDatalog
+    case logViewer
 }

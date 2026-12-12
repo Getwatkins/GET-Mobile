@@ -107,7 +107,8 @@ final class DidLoggerSession: ObservableObject {
         sampleCount = 0
         startDate = nil
         lastError = nil
-        consecutiveFailuresByName.removeAll()
+        consecutiveFailuresByKey.removeAll()
+        useCombinedReads = false
     }
 
     func exportCSV() throws -> URL {
@@ -130,67 +131,132 @@ final class DidLoggerSession: ObservableObject {
             csv += row + "\n"
         }
         let name = "GETMobile_DIDLog_\(timestampFileName(start)).csv"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        // Documents, not temporaryDirectory: the OS can purge temp files at
+        // any time with no warning, which was fine when a CSV only needed to
+        // survive long enough for one immediate ShareLink tap, but doesn't
+        // survive long enough to show up later in LogViewerView - the whole
+        // point of a saved-logs section is that the files are still there
+        // after the app relaunches.
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let url = dir.appendingPathComponent(name)
         try csv.data(using: .utf8)?.write(to: url, options: .atomic)
         logFileURL = url
         return url
     }
 
-    /// Per-channel timeout used only inside the logging loop below. A
-    /// WiFi-bridge transport (GVRET on a Macchina A0) drops the occasional
-    /// frame under normal operation, and with 30-40+ channels in a row,
-    /// multi-frame DIDs (which need 3 CAN frames instead of 1: first frame,
-    /// flow control, consecutive frame) are the ones most likely to eat a
-    /// drop. `attach()`'s own 3.0s connection-level timeout is left alone -
-    /// this only shortens the budget for one DID inside the loop, so a miss
+    /// Per-request timeout used inside the logging loop below (both the
+    /// per-DID fallback and the combined-read fast path). A WiFi-bridge
+    /// transport (GVRET on a Macchina A0) drops the occasional frame under
+    /// normal operation, and with many channels in a row, multi-frame DIDs
+    /// (which need 3 CAN frames instead of 1: first frame, flow control,
+    /// consecutive frame) are the ones most likely to eat a drop.
+    /// `attach()`'s own 3.0s connection-level timeout is left alone - this
+    /// only shortens the budget for one request inside the loop, so a miss
     /// costs ~1s here instead of the full 3.0s. Measured round trips (even
     /// multi-frame ones) stay well under 150ms, so 1.0s is a comfortable margin.
     private static let perChannelTimeoutSeconds: Double = 1.0
 
-    /// How many consecutive misses on the SAME channel before this loop
-    /// actually surfaces `lastError`. One isolated drop leaves that single
-    /// cell blank in the CSV row (unchanged, and already correct - the data
+    /// How many consecutive misses on the SAME key (a DID in fallback mode,
+    /// or the whole row in combined mode) before this loop actually
+    /// surfaces `lastError`. One isolated drop leaves the affected cell(s)
+    /// blank in that one CSV row (unchanged, and already correct - the data
     /// just wasn't read that cycle) but is otherwise silent, matching the
     /// same reasoning as GaugeSlot.recordFailure: a lone miss recovers on
     /// its own well before it's worth flashing an error at the person.
     private static let errorBannerThreshold = 2
-    private var consecutiveFailuresByName: [String: Int] = [:]
+    private var consecutiveFailuresByKey: [String: Int] = [:]
+
+    /// Set once per `start()` by the one-time probe at the top of
+    /// pollLoop(): true only if a single combined ReadDataByIdentifier for
+    /// every selected DID came back parseable. Only ever attempted for
+    /// MG1CS002, since combined reads need to already know each DID's full
+    /// raw response length to split the reply correctly - we have that,
+    /// verified against a real capture, only for MG1CS002
+    /// (Mg1Cs002DidCatalog.rawResponseLength). Guessing it for Simos18 risks
+    /// silently misreading a channel rather than just being slower, so
+    /// Simos18 always uses the per-DID fallback below.
+    private var useCombinedReads = false
+
+    private func recordFailure(key: String, context: String, error: Error) async {
+        let failures = (consecutiveFailuresByKey[key] ?? 0) + 1
+        consecutiveFailuresByKey[key] = failures
+        guard failures >= Self.errorBannerThreshold else { return }
+        let message = "\(context): \(error.localizedDescription)"
+        await MainActor.run { self.lastError = message }
+    }
 
     /// One full pass over every selected channel is one CSV row. Each
-    /// channel is its own complete request/response round trip - the exact
-    /// same pattern GaugeSessionViewModel.pollAllSlots() already uses
+    /// unique DID (not each selected gauge/column - selecting both AFR and
+    /// Lambda, say, which share DID F434, used to request that DID twice
+    /// every row for nothing) is its own request/response round trip, same
+    /// pattern GaugeSessionViewModel.pollAllSlots() already uses
     /// successfully, just recording every reading instead of only the most
-    /// recent one. No artificial delay needed between channels: each read
+    /// recent one. No artificial delay needed between requests: each read
     /// already waits for its own response before the next one starts, so
     /// there's no multi-frame burst for the WiFi bridge to choke on - the
     /// exact failure mode that's plagued the HSL path all along simply
     /// doesn't apply here.
     private func pollLoop(uds: UdsClient) async {
+        let uniqueDIDs = Array(Set(selectedEntries.map(\.did)))
+        let rawLengths = Mg1Cs002DidCatalog.rawResponseLength
+
+        // One-time probe: try reading every selected DID in a single
+        // request. If the ECU answers cleanly, every row from here on is
+        // one request instead of N; if it throws (negative response, or our
+        // length table doesn't match what came back), fall back permanently
+        // to the per-DID loop below for the rest of this session - already
+        // known to work, so there's nothing to lose by trying first.
+        useCombinedReads = false
+        if EcuFamily.current == .mg1cs002, uniqueDIDs.allSatisfy({ rawLengths[$0] != nil }) {
+            do {
+                _ = try await uds.readDataByIdentifiers(uniqueDIDs, rawLengths: rawLengths, timeoutSeconds: uds.requestTimeoutSeconds)
+                useCombinedReads = true
+            } catch {
+                useCombinedReads = false
+            }
+        }
+
         while !Task.isCancelled {
             var row: [String: Double] = [:]
-            for entry in selectedEntries {
-                guard !Task.isCancelled else { return }
+
+            if useCombinedReads {
                 do {
-                    let response = try await uds.readDataByIdentifier(entry.did, timeoutSeconds: Self.perChannelTimeoutSeconds)
-                    let (_, numeric) = DidValueDecoder.decode(entry, from: response)
-                    if numeric.isFinite {
-                        row[entry.name] = numeric
+                    let byDid = try await uds.readDataByIdentifiers(uniqueDIDs, rawLengths: rawLengths, timeoutSeconds: Self.perChannelTimeoutSeconds)
+                    for entry in selectedEntries {
+                        guard let data = byDid[entry.did] else { continue }
+                        let (_, numeric) = DidValueDecoder.decode(entry, from: data)
+                        if numeric.isFinite { row[entry.name] = numeric }
                     }
-                    consecutiveFailuresByName[entry.name] = 0
+                    consecutiveFailuresByKey["combined"] = 0
                 } catch {
-                    let failures = (consecutiveFailuresByName[entry.name] ?? 0) + 1
-                    consecutiveFailuresByName[entry.name] = failures
-                    if failures >= Self.errorBannerThreshold {
-                        let message = "\(entry.name) (0x\(String(entry.did, radix: 16, uppercase: true))): \(error.localizedDescription)"
-                        await MainActor.run {
-                            self.lastError = message
-                        }
+                    // A miss here loses the whole row, not just one cell -
+                    // matches what a dropped frame already cost before
+                    // combined reads existed (every channel after the lost
+                    // one in that row went unread too, same as the per-DID
+                    // loop below always has).
+                    await recordFailure(key: "combined", context: "Combined read", error: error)
+                }
+            } else {
+                var byDid: [UInt16: Data] = [:]
+                for did in uniqueDIDs {
+                    guard !Task.isCancelled else { return }
+                    do {
+                        byDid[did] = try await uds.readDataByIdentifier(did, timeoutSeconds: Self.perChannelTimeoutSeconds)
+                        consecutiveFailuresByKey["did:\(did)"] = 0
+                    } catch {
+                        await recordFailure(key: "did:\(did)", context: "DID 0x\(String(did, radix: 16, uppercase: true))", error: error)
+                        // That DID's cell(s) are left out of `row` for this one
+                        // CSV row (exportCSV already writes a blank cell for a
+                        // missing key) - the row itself still completes.
                     }
-                    // That channel's cell is left out of `row` for this one CSV
-                    // row (exportCSV already writes a blank cell for a missing
-                    // key) - the row itself still completes and logging continues.
+                }
+                for entry in selectedEntries {
+                    guard let data = byDid[entry.did] else { continue }
+                    let (_, numeric) = DidValueDecoder.decode(entry, from: data)
+                    if numeric.isFinite { row[entry.name] = numeric }
                 }
             }
+
             guard !Task.isCancelled else { return }
             let sample = DidLogSample(timestamp: Date(), values: row)
             await MainActor.run {

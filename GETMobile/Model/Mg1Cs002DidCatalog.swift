@@ -17,6 +17,25 @@ import Foundation
 /// NOT covered here: the ECU's manufacturer-specific DIDs (anything outside
 /// F4xx). Those need to be found with further scans; do not guess them.
 enum Mg1Cs002DidCatalog {
+    /// Full raw response length (bytes after the echoed 2-byte DID) for
+    /// every DID this catalog reads - NOT the same as a CommonDidEntry's own
+    /// `length`, which is only the slice of that response a given gauge
+    /// decodes (see `byteOffset`). Needed to split a combined multi-DID
+    /// ReadDataByIdentifier response back into per-DID chunks, since ISO
+    /// 14229-1 doesn't self-describe each block's length in that response -
+    /// the caller has to already know it. Taken directly from the verified
+    /// 2026-11-22 capture (Tools/mg1cs002_verify.py's CAPTURE dict); every
+    /// DID this catalog uses is present there, so this table is complete for
+    /// this family, not a guess for DIDs we haven't actually seen.
+    static let rawResponseLength: [UInt16: Int] = [
+        0xF404: 1, 0xF405: 1, 0xF406: 1, 0xF407: 1, 0xF40C: 2, 0xF40D: 1,
+        0xF40E: 1, 0xF411: 1, 0xF415: 2, 0xF41F: 2, 0xF42E: 1, 0xF42F: 1,
+        0xF431: 2, 0xF433: 1, 0xF434: 4, 0xF43C: 2, 0xF442: 2, 0xF443: 2,
+        0xF444: 2, 0xF445: 1, 0xF446: 1, 0xF449: 1, 0xF44C: 1, 0xF456: 1,
+        0xF462: 1, 0xF463: 2, 0xF467: 3, 0xF468: 7, 0xF46D: 11, 0xF470: 10,
+        0xF477: 5, 0xF487: 5, 0xF48E: 1, 0xF49D: 4, 0xF49E: 2, 0xF4A6: 4,
+    ]
+
     static let all: [CommonDidEntry] = {
         entries.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }()

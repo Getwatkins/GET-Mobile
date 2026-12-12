@@ -45,6 +45,14 @@ struct LoggingMenuView: View {
                         session.beginHslLogging()
                         path.append(.standardDatalog)
                     }
+
+                    // Reads saved CSVs off disk - no ECU connection needed,
+                    // so unlike the two tiles above this one works fine even
+                    // when transport is nil (session.beginHslLogging() is
+                    // deliberately NOT called here for that reason).
+                    tile(title: "View Saved Logs", imageName: "IconLog", tint: GETTheme.gold) {
+                        path.append(.logViewer)
+                    }
                 }
 
                 subtitles
