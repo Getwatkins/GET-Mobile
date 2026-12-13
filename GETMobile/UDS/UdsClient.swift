@@ -196,6 +196,26 @@ final class UdsClient {
         return result
     }
 
+    /// Reads one "measuring block" group by the older VAG
+    /// ReadDataByLocalIdentifier scheme (service 0x21, one-byte group
+    /// number) - the scheme Ross-Tech's own public VCDS documentation
+    /// describes for things like automatic-transmission ATF temperature and
+    /// selector position, none of which exist as standard OBD PIDs and so
+    /// never show up under readDataByIdentifier's DID range. Returns the
+    /// raw bytes after the echoed group number - deliberately undecoded,
+    /// since this app has no verified field layout for any group on this
+    /// specific ECU yet. Unrelated to flashing or SecurityAccess.
+    func readLocalIdentifier(group: UInt8) async throws -> Data {
+        let request = UdsPdu.buildRequest(.readDataByLocalIdentifier, subfunction: group)
+        let response = try await sendRequest(request)
+        let (payload, echoedGroup) = try UdsPdu.parseResponse(.readDataByLocalIdentifier, response, hasSubfunctionEcho: true)
+        guard echoedGroup == group else {
+            let gotStr = echoedGroup.map { String($0) } ?? "nil"
+            throw ClientError.malformedResponse("ReadDataByLocalIdentifier echoed group \(gotStr) where \(group) was requested.")
+        }
+        return payload
+    }
+
     func readDataByIdentifierAsAscii(_ did: UInt16) async throws -> String {
         let data = try await readDataByIdentifier(did)
         return String(decoding: data, as: UTF8.self)

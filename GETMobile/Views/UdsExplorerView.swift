@@ -13,6 +13,8 @@ struct UdsExplorerView: View {
                 moduleSection
                 singleReadSection
                 scanSection
+                groupReaderSection
+                flashReadinessSection
                 statusSection
                 transactionSection
                 exportSection
@@ -176,6 +178,102 @@ struct UdsExplorerView: View {
         .panel()
     }
 
+    private var groupReaderSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            sectionTitle("MEASURING BLOCK READER (0x21)")
+            Text("The DID tools above mirror the generic legislated OBD PID set - no standard PID exists for things like gear/selector position, ATF temperature or torque converter lockup, so they never show up there. This reads VAG's older \"measuring block\" scheme by group number instead (the one Ross-Tech's own VCDS documentation describes). Bytes are shown raw and undecoded - there's no verified field layout for any group on this ECU yet, so nothing here is guessed.")
+                .font(.system(size: 10))
+                .foregroundColor(.gray)
+            HStack {
+                Text("Group")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.gray)
+                TextField("5", text: $explorer.groupText)
+                    .keyboardType(.numberPad)
+                    .font(GETTheme.monoFont(16))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 70)
+                Button("Read Once") { explorer.readSingleGroup() }
+                    .buttonStyle(GETPrimaryButtonStyle())
+                    .disabled(explorer.isBusy)
+            }
+            HStack {
+                hexField("Start", text: $explorer.groupScanStartText)
+                hexField("End", text: $explorer.groupScanEndText)
+            }
+            Text("Groups 1-60 covers the range most VAG measuring blocks have historically used, per Ross-Tech's public documentation - a starting point, not a guarantee this ECU uses the same numbering.")
+                .font(.system(size: 10))
+                .foregroundColor(.gray)
+            HStack {
+                Button(explorer.isScanningGroups ? "Stop Scan" : "Scan Groups") {
+                    if explorer.isScanningGroups { explorer.stop() } else { explorer.scanGroupRange() }
+                }
+                .buttonStyle(GETPrimaryButtonStyle())
+                .disabled(explorer.isBusy && !explorer.isScanningGroups)
+                Button("Clear Log") { explorer.clearGroupLog() }
+                    .buttonStyle(GETSecondaryButtonStyle())
+                    .disabled(explorer.isBusy)
+            }
+
+            if !explorer.groupReadLines.isEmpty {
+                ScrollView {
+                    Text(explorer.groupReadLines.joined(separator: "\n"))
+                        .font(GETTheme.monoFont(10))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 220)
+                .padding(8)
+                .background(Color.black.opacity(0.25))
+                .cornerRadius(6)
+
+                ShareLink(item: explorer.groupReadLines.joined(separator: "\n")) {
+                    Label("Share Group Log", systemImage: "square.and.arrow.up")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(GETTheme.amber)
+                }
+            }
+        }
+        .panel()
+    }
+
+    private var flashReadinessSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            sectionTitle("FLASH READINESS PROBE")
+            Text("Checks whether this ECU gates programming behind SecurityAccess, and what its seed looks like, WITHOUT ever computing or sending a key. Temporarily requests a Programming or Extended Diagnostic session, requests a SecurityAccess seed at the standard VAG level 0x11, then returns to Default session. No key, no write, no unlock, no programming - the one exception on this screen to \"only sends 0x22\" (see the safety note below).")
+                .font(.system(size: 10))
+                .foregroundColor(.gray)
+            Button(explorer.isRunningFlashReadinessProbe ? "Running..." : "Run Flash Readiness Probe") {
+                explorer.runFlashReadinessProbe()
+            }
+            .buttonStyle(GETPrimaryButtonStyle())
+            .disabled(explorer.isBusy && !explorer.isRunningFlashReadinessProbe)
+
+            if !explorer.flashReadinessLines.isEmpty {
+                ScrollView {
+                    Text(explorer.flashReadinessLines.joined(separator: "\n"))
+                        .font(GETTheme.monoFont(10))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 220)
+                .padding(8)
+                .background(Color.black.opacity(0.25))
+                .cornerRadius(6)
+
+                ShareLink(item: explorer.flashReadinessLines.joined(separator: "\n")) {
+                    Label("Share Probe Log", systemImage: "square.and.arrow.up")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(GETTheme.amber)
+                }
+            }
+        }
+        .panel()
+        .disabled(explorer.isBusy && !explorer.isRunningFlashReadinessProbe)
+    }
+
     private var exportSection: some View {
         ShareLink(item: explorer.reportText()) {
             Label("Export UDS Diagnostic Report", systemImage: "square.and.arrow.up")
@@ -190,7 +288,7 @@ struct UdsExplorerView: View {
     }
 
     private var safetyNote: some View {
-        Text("This tool only sends ReadDataByIdentifier (0x22). It does not change diagnostic sessions, write data, clear faults, unlock security access, or program the ECU. Keep the vehicle stationary during testing.")
+        Text("The DID tools and the Measuring Block Reader above only ever read (0x22 or 0x21) and never change diagnostic sessions, write data, clear faults, or touch security access. The Flash Readiness Probe is the one exception: it changes session temporarily and requests a SecurityAccess seed, but still never computes or sends a key, writes, or programs anything - see its own section for exactly what it does. Keep the vehicle stationary during testing.")
             .font(.system(size: 10))
             .foregroundColor(.gray)
             .padding(.horizontal, 2)

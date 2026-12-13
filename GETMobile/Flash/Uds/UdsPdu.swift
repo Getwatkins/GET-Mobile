@@ -3,6 +3,13 @@ import Foundation
 /// Port of Communication/J2534/Uds/UdsPdu.cs.
 enum UdsServiceId: UInt8 {
     case diagnosticSessionControl = 0x10
+    /// "Measuring blocks" by group number - the older VAG scheme
+    /// Ross-Tech's own public VCDS documentation describes (distinct from
+    /// readDataByIdentifier's 2-byte DIDs below, and from anything related
+    /// to flashing/SecurityAccess). Added for UdsExplorerSession's group
+    /// reader, which hunts for real transmission data on the TCU that
+    /// never showed up in the DID-based OBD-mirror range.
+    case readDataByLocalIdentifier = 0x21
     case ecuReset = 0x11
     case clearDiagnosticInformation = 0x14
     case readDTCInformation = 0x19

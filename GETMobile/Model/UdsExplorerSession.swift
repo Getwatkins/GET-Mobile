@@ -36,10 +36,17 @@ final class UdsExplorerSession: ObservableObject {
     @Published var didText = "F40C"
     @Published var scanStartText = "F400"
     @Published var scanEndText = "F4FF"
+    @Published var groupText = "5"
+    @Published var groupScanStartText = "1"
+    @Published var groupScanEndText = "60"
+    @Published private(set) var groupReadLines: [String] = []
+    @Published private(set) var isScanningGroups = false
     @Published private(set) var transactions: [Transaction] = []
     @Published private(set) var isBusy = false
     @Published private(set) var isScanning = false
     @Published private(set) var isMonitoring = false
+    @Published private(set) var isRunningFlashReadinessProbe = false
+    @Published private(set) var flashReadinessLines: [String] = []
     @Published private(set) var progressText = "Ready"
     @Published private(set) var errorMessage: String?
 
@@ -60,6 +67,10 @@ final class UdsExplorerSession: ObservableObject {
         isBusy = false
         isScanning = false
         isMonitoring = false
+        isRunningFlashReadinessProbe = false
+        flashReadinessLines.removeAll()
+        isScanningGroups = false
+        groupReadLines.removeAll()
         operationTask = nil
         transactions.removeAll()
         errorMessage = nil
@@ -71,6 +82,77 @@ final class UdsExplorerSession: ObservableObject {
         transactions.removeAll()
         errorMessage = nil
         progressText = "Log cleared"
+    }
+
+    /// Reads one "measuring block" group (service 0x21). See
+    /// UdsClient.readLocalIdentifier for why this exists alongside the
+    /// DID tools above: real transmission data (ATF temp, selector
+    /// position, etc.) isn't in the DID/OBD-mirror range at all.
+    func readSingleGroup() {
+        guard !isBusy else { return }
+        guard let transport else {
+            errorMessage = "No active diagnostic connection."
+            return
+        }
+        guard let group = UInt8(groupText.trimmingCharacters(in: .whitespaces)) else {
+            errorMessage = "Enter a valid group number (0-255)."
+            return
+        }
+        isBusy = true
+        errorMessage = nil
+        operationTask = Task {
+            await transport.abandonPendingOperation()
+            await self.transactGroup(group, client: self.makeClient(transport: transport))
+            self.isBusy = false
+            self.operationTask = nil
+        }
+    }
+
+    func scanGroupRange() {
+        guard !isBusy else { return }
+        guard let transport else {
+            errorMessage = "No active diagnostic connection."
+            return
+        }
+        guard let start = UInt8(groupScanStartText.trimmingCharacters(in: .whitespaces)),
+              let end = UInt8(groupScanEndText.trimmingCharacters(in: .whitespaces)),
+              start <= end else {
+            errorMessage = "Enter a valid group range where the start is less than or equal to the end (0-255)."
+            return
+        }
+        isBusy = true
+        isScanningGroups = true
+        errorMessage = nil
+        operationTask = Task {
+            await transport.abandonPendingOperation()
+            let client = self.makeClient(transport: transport)
+            for group in start...end {
+                if Task.isCancelled { break }
+                self.progressText = "Reading group \(group) of \(end)"
+                await self.transactGroup(group, client: client)
+                try? await Task.sleep(nanoseconds: 35_000_000)
+            }
+            self.isScanningGroups = false
+            self.isBusy = false
+            self.operationTask = nil
+            if !Task.isCancelled { self.progressText = "Group scan complete" }
+        }
+    }
+
+    private func transactGroup(_ group: UInt8, client: UdsClient) async {
+        let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
+        do {
+            let data = try await client.readLocalIdentifier(group: group)
+            let hexData = [UInt8](data).map { String(format: "%02X", $0) }.joined(separator: " ")
+            groupReadLines.append("[\(stamp)] Group \(group): \(hexData.isEmpty ? "(empty)" : hexData)  (\(data.count) byte(s))")
+        } catch {
+            groupReadLines.append("[\(stamp)] Group \(group): \(error.localizedDescription)")
+        }
+    }
+
+    func clearGroupLog() {
+        guard !isBusy else { return }
+        groupReadLines.removeAll()
     }
 
     func readSingleDID() {
@@ -159,6 +241,104 @@ final class UdsExplorerSession: ObservableObject {
         let activeTransport = transport
         Task { await activeTransport?.abandonPendingOperation() }
         progressText = "Stopping after the current request..."
+    }
+
+    /// Read-only in the sense that matters: never computes or sends a
+    /// SecurityAccess KEY, so nothing is ever unlocked. It DOES temporarily
+    /// change diagnostic session (back to Default when finished, or on
+    /// error) and requests a SecurityAccess SEED - the one exception to this
+    /// screen's "only sends 0x22" safety note, called out explicitly in its
+    /// own UI section rather than folded quietly into the DID tools above.
+    ///
+    /// Purpose: find out, on the actual ECU, (1) whether it even gates
+    /// programming behind SecurityAccess and at which session, and (2) what
+    /// that seed looks like - length, whether it's all-zero (which on VAG
+    /// ECUs conventionally means "already unlocked" for that level), etc.
+    /// Level 0x11 is the standard VAG SA2 "request seed" level - the exact
+    /// same constant Flash/UnlockSequence.swift already uses for Simos18,
+    /// not a guess. No key-computation script of any kind is involved here;
+    /// this never gets far enough to need one.
+    func runFlashReadinessProbe() {
+        guard !isBusy else { return }
+        guard let transport else {
+            errorMessage = "No active diagnostic connection."
+            return
+        }
+        isBusy = true
+        isRunningFlashReadinessProbe = true
+        errorMessage = nil
+        flashReadinessLines.removeAll()
+        operationTask = Task {
+            await transport.abandonPendingOperation()
+            let client = UdsClient(transport: transport, rxID: selectedModule.rxID, txID: selectedModule.txID)
+            client.requestTimeoutSeconds = 3
+            client.responsePendingTimeoutSeconds = 10
+            await self.probeFlashReadiness(client: client)
+            self.isBusy = false
+            self.isRunningFlashReadinessProbe = false
+            self.operationTask = nil
+        }
+    }
+
+    private func probeLog(_ line: String) {
+        let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
+        flashReadinessLines.append("[\(stamp)] \(line)")
+    }
+
+    private func probeFlashReadiness(client: UdsClient) async {
+        probeLog("Flash readiness probe - \(selectedModule.title) (TX \(hexID(selectedModule.txID)) / RX \(hexID(selectedModule.rxID)))")
+        probeLog("No SecurityAccess key will be computed or sent at any point. Ends by returning to Default session.")
+
+        var activeSession: UdsSession = .default
+
+        probeLog("Requesting Programming session (0x10 02)...")
+        do {
+            try await client.changeSession(.programming)
+            probeLog("  -> Accepted - ECU is now in Programming session.")
+            activeSession = .programming
+        } catch {
+            probeLog("  -> Rejected: \(error.localizedDescription)")
+            probeLog("Requesting Extended Diagnostic session (0x10 03) instead...")
+            do {
+                try await client.changeSession(.extendedDiagnostic)
+                probeLog("  -> Accepted - ECU is now in Extended Diagnostic session.")
+                activeSession = .extendedDiagnostic
+            } catch {
+                probeLog("  -> Rejected too: \(error.localizedDescription)")
+                probeLog("Staying in Default session for the SecurityAccess attempt below - many ECUs will simply refuse it from here, which is itself useful to know.")
+            }
+        }
+
+        probeLog("Requesting SecurityAccess seed at level 0x11 (standard VAG SA2 request-seed level)...")
+        do {
+            let seed = try await client.requestSeed(level: 0x11)
+            let seedBytes = [UInt8](seed)
+            let hexSeed = seedBytes.map { String(format: "%02X", $0) }.joined(separator: " ")
+            probeLog("  -> ECU returned a seed: \(hexSeed.isEmpty ? "(empty)" : hexSeed) (\(seedBytes.count) byte(s)).")
+            if !seedBytes.isEmpty, !seedBytes.contains(where: { $0 != 0 }) {
+                probeLog("  -> Seed is all-zero, which on VAG ECUs conventionally signals \"already unlocked\" for this level/session.")
+            }
+            probeLog("  -> Confirms this ECU answers SecurityAccess level 0x11 and shows its seed length/format. Nothing was unlocked - no key was computed or sent.")
+        } catch {
+            probeLog("  -> Rejected: \(error.localizedDescription)")
+            probeLog("  -> Either level 0x11 isn't the level this ECU uses for programming, or SecurityAccess needs a different session than the one just tried.")
+        }
+
+        if activeSession != .default {
+            probeLog("Returning to Default session (0x10 01)...")
+            do {
+                try await client.changeSession(.default)
+                probeLog("  -> Done.")
+            } catch {
+                probeLog("  -> Returning to Default session failed: \(error.localizedDescription). A power cycle (ignition off/on) will reset the ECU's session if it's still stuck in \(activeSession).")
+            }
+        }
+
+        probeLog("Probe complete.")
+    }
+
+    private func hexID(_ value: UInt16) -> String {
+        String(format: "0x%03X", value)
     }
 
     func reportText() -> String {
