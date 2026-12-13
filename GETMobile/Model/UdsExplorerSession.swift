@@ -291,6 +291,14 @@ final class UdsExplorerSession: ObservableObject {
 
         var activeSession: UdsSession = .default
 
+        // Many VAG ECUs won't accept Programming directly from Default - they
+        // require going through Extended first (Default -> Extended ->
+        // Programming). So: try Programming directly first (some ECUs do
+        // allow it); if that's refused, go to Extended, then retry
+        // Programming FROM Extended before giving up on it. This is just
+        // correct session sequencing per the ECU's own hierarchy, not an
+        // attempt to find a way around anything - no SecurityAccess request
+        // happens until a session is settled on below.
         probeLog("Requesting Programming session (0x10 02)...")
         do {
             try await client.changeSession(.programming)
@@ -303,13 +311,23 @@ final class UdsExplorerSession: ObservableObject {
                 try await client.changeSession(.extendedDiagnostic)
                 probeLog("  -> Accepted - ECU is now in Extended Diagnostic session.")
                 activeSession = .extendedDiagnostic
+
+                probeLog("Retrying Programming session (0x10 02) now that Extended is active...")
+                do {
+                    try await client.changeSession(.programming)
+                    probeLog("  -> Accepted - ECU is now in Programming session.")
+                    activeSession = .programming
+                } catch {
+                    probeLog("  -> Still rejected: \(error.localizedDescription)")
+                    probeLog("Staying in Extended Diagnostic session for the SecurityAccess attempt below.")
+                }
             } catch {
                 probeLog("  -> Rejected too: \(error.localizedDescription)")
                 probeLog("Staying in Default session for the SecurityAccess attempt below - many ECUs will simply refuse it from here, which is itself useful to know.")
             }
         }
 
-        probeLog("Requesting SecurityAccess seed at level 0x11 (standard VAG SA2 request-seed level)...")
+        probeLog("Requesting SecurityAccess seed at level 0x11 (standard VAG SA2 request-seed level) from \(activeSession) session...")
         do {
             let seed = try await client.requestSeed(level: 0x11)
             let seedBytes = [UInt8](seed)
@@ -318,10 +336,10 @@ final class UdsExplorerSession: ObservableObject {
             if !seedBytes.isEmpty, !seedBytes.contains(where: { $0 != 0 }) {
                 probeLog("  -> Seed is all-zero, which on VAG ECUs conventionally signals \"already unlocked\" for this level/session.")
             }
-            probeLog("  -> Confirms this ECU answers SecurityAccess level 0x11 and shows its seed length/format. Nothing was unlocked - no key was computed or sent.")
+            probeLog("  -> Confirms this ECU answers SecurityAccess level 0x11 from \(activeSession) session and shows its seed length/format. Nothing was unlocked - no key was computed or sent.")
         } catch {
             probeLog("  -> Rejected: \(error.localizedDescription)")
-            probeLog("  -> Either level 0x11 isn't the level this ECU uses for programming, or SecurityAccess needs a different session than the one just tried.")
+            probeLog("  -> Level 0x11 isn't the level this ECU accepts from \(activeSession) session (already tried the standard Default -> Extended -> Programming sequence above). Finding the actual level would need documentation specific to this ECU/software version - not something to find by trying more numbers here.")
         }
 
         if activeSession != .default {

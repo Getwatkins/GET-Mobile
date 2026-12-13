@@ -1,4 +1,16 @@
 import SwiftUI
+import Charts
+
+/// Small, standard SwiftUI helper (not present elsewhere in this codebase)
+/// for applying a modifier only conditionally, used below to hide the Y
+/// axis specifically when multiple channels are plotted and its 0-1 scale
+/// wouldn't mean anything.
+private extension View {
+    @ViewBuilder
+    func `if`<Content: View>(_ condition: Bool, transform: (Self) -> Content) -> some View {
+        if condition { transform(self) } else { self }
+    }
+}
 
 /// One saved CSV on disk - metadata only, read from the file system rather
 /// than from any live DidLoggerSession state, since the whole point is to
@@ -130,16 +142,45 @@ struct LogViewerView: View {
 /// DidLoggerSession.exportCSV's own csvEscape produces (fields are only
 /// ever quoted when they contain a comma, quote, or newline) - not a
 /// general-purpose RFC 4180 parser, just the inverse of our own writer.
+/// One parsed row, re-shaped for charting: elapsed seconds (the CSV's own
+/// "Elapsed (s)" column - already numeric and monotonic, unlike the ISO8601
+/// Time column) plus every channel's value by name, where present. A row
+/// with a blank cell for a channel just omits that key, the same way a
+/// missing reading already means "no point plotted there" in the live
+/// chart (DidLoggerView) this mirrors.
+private struct LogSamplePoint {
+    let elapsed: Double
+    let values: [String: Double]
+}
+
 private struct LogDetailView: View {
     let file: SavedLogFile
 
+    private enum DetailMode: String, CaseIterable { case table = "Table", graph = "Graph" }
+
     @State private var header: [String] = []
     @State private var rows: [[String]] = []
+    @State private var points: [LogSamplePoint] = []
+    @State private var channelNames: [String] = []
+    /// Ordered, not a Set, so each channel keeps the same color for as long
+    /// as it stays selected regardless of what else gets toggled around it -
+    /// an unordered Set would reshuffle colors on every selection change.
+    @State private var selectedChannels: [String] = []
+    /// "Time" is a sentinel meaning "use the Elapsed (s) column", exactly
+    /// like DataZap's own X-axis selector: anything selectable as a Y
+    /// channel is equally selectable as X, for plotting one channel against
+    /// another (e.g. a channel against RPM) instead of against time.
+    @State private var xAxisChannel: String = "Time"
+    @State private var scrubX: Double?
+    @State private var showChannelPicker = false
+    @State private var mode: DetailMode = .table
     @State private var loadError: String?
     @State private var showDeleteConfirm = false
     @Environment(\.dismiss) private var dismiss
 
     private let columnWidth: CGFloat = 92
+    private let maxSelectedChannels = 4
+    private let seriesColors: [Color] = [GETTheme.amber, .cyan, .green, .pink]
 
     var body: some View {
         Group {
@@ -152,8 +193,20 @@ private struct LogDetailView: View {
             } else {
                 VStack(spacing: 0) {
                     summary
+                    if !channelNames.isEmpty {
+                        Picker("View", selection: $mode) {
+                            ForEach(DetailMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 8)
+                    }
                     Divider()
-                    table
+                    if mode == .table || channelNames.isEmpty {
+                        table
+                    } else {
+                        graph
+                    }
                 }
             }
         }
@@ -182,6 +235,31 @@ private struct LogDetailView: View {
             Button("Cancel", role: .cancel) {}
         }
         .onAppear(perform: load)
+        .sheet(isPresented: $showChannelPicker) {
+            NavigationStack {
+                List(channelNames, id: \.self) { name in
+                    Button {
+                        toggleChannel(name)
+                    } label: {
+                        HStack {
+                            Text(name).foregroundColor(GETTheme.valueWhite)
+                            Spacer()
+                            if selectedChannels.contains(name) {
+                                Image(systemName: "checkmark").foregroundColor(GETTheme.amber)
+                            }
+                        }
+                    }
+                    .disabled(!selectedChannels.contains(name) && selectedChannels.count >= maxSelectedChannels)
+                }
+                .navigationTitle("Channels (up to \(maxSelectedChannels))")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showChannelPicker = false }
+                    }
+                }
+            }
+        }
     }
 
     private var summary: some View {
@@ -212,6 +290,129 @@ private struct LogDetailView: View {
         }
     }
 
+    private var graph: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button {
+                    showChannelPicker = true
+                } label: {
+                    Label("\(selectedChannels.count) channel\(selectedChannels.count == 1 ? "" : "s")", systemImage: "waveform.path.ecg")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+
+                Spacer()
+
+                HStack(spacing: 6) {
+                    Text("X axis:").font(.system(size: 12)).foregroundColor(.gray)
+                    Picker("X axis", selection: $xAxisChannel) {
+                        Text("Time").tag("Time")
+                        ForEach(channelNames, id: \.self) { name in
+                            Text(name).tag(name)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+            }
+            .padding(.horizontal, 10)
+
+            if selectedChannels.isEmpty {
+                Text("Pick at least one channel to plot.")
+                    .font(.system(size: 13))
+                    .foregroundColor(.gray)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                if selectedChannels.count > 1 {
+                    Text("Multiple channels: each is scaled 0-1 here to compare shape - the readout below still shows real values.")
+                        .font(.system(size: 10))
+                        .foregroundColor(.gray)
+                        .padding(.horizontal, 10)
+                }
+
+                Chart {
+                    ForEach(selectedChannels, id: \.self) { channel in
+                        ForEach(points.indices, id: \.self) { i in
+                            let point = points[i]
+                            if let x = xValue(for: point), let y = plotValue(point, channel: channel) {
+                                LineMark(
+                                    x: .value(xAxisChannel, x),
+                                    y: .value(channel, y)
+                                )
+                                .foregroundStyle(by: .value("Channel", channel))
+                            }
+                        }
+                    }
+                    if let scrubX, let nearest = nearestPoint(to: scrubX), let nx = xValue(for: nearest) {
+                        RuleMark(x: .value(xAxisChannel, nx))
+                            .foregroundStyle(.gray.opacity(0.5))
+                    }
+                }
+                .chartForegroundStyleScale(domain: selectedChannels, range: Array(seriesColors.prefix(selectedChannels.count)))
+                .chartLegend(position: .top, alignment: .leading)
+                .if(selectedChannels.count > 1) { chart in
+                    chart.chartYAxis(.hidden)
+                }
+                .frame(height: 220)
+                .padding(.horizontal, 6)
+                .chartOverlay { proxy in
+                    GeometryReader { geo in
+                        Rectangle()
+                            .fill(.clear)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 0)
+                                    .onChanged { value in
+                                        let originX = geo[proxy.plotAreaFrame].origin.x
+                                        let x = value.location.x - originX
+                                        if let xv: Double = proxy.value(atX: x) {
+                                            scrubX = xv
+                                        }
+                                    }
+                            )
+                    }
+                }
+
+                readout
+            }
+        }
+        .padding(.top, 8)
+    }
+
+    /// Real values (never the 0-1 normalized chart position) for whatever
+    /// point is nearest the current scrub location - this is the "select a
+    /// spot and see the value" behavior, independent of how many channels
+    /// are plotted or what the X axis currently is.
+    private var readout: some View {
+        Group {
+            if let scrubX, let nearest = nearestPoint(to: scrubX) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(xAxisChannel == "Time" ? "t = \(formatted(nearest.elapsed))s" : "\(xAxisChannel) = \(formatted(nearest.values[xAxisChannel]))")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.gray)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: min(selectedChannels.count, 2)), spacing: 8) {
+                        ForEach(selectedChannels, id: \.self) { channel in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(channel).font(.system(size: 11, weight: .semibold)).foregroundColor(.gray).lineLimit(1)
+                                Text(formatted(nearest.values[channel]))
+                                    .font(.system(size: 17, weight: .bold, design: .monospaced))
+                                    .foregroundColor(.white)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .background(GETTheme.panelBackground)
+                            .cornerRadius(6)
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+            } else {
+                Text("Tap or drag the graph to inspect a point.")
+                    .font(.system(size: 11))
+                    .foregroundColor(.gray)
+                    .padding(.horizontal, 10)
+            }
+        }
+    }
+
     private func tableRow(_ cells: [String], isHeader: Bool) -> some View {
         HStack(spacing: 0) {
             ForEach(cells.indices, id: \.self) { i in
@@ -238,6 +439,75 @@ private struct LogDetailView: View {
         }
         header = parseCSVLine(firstLine)
         rows = lines.dropFirst().map(parseCSVLine)
+
+        // Columns 0 and 1 are always Time and Elapsed (s) - DidLoggerSession.exportCSV
+        // writes them first, in that order, on every export. Everything after
+        // that is a channel, selectable as either a Y series or the X axis.
+        guard header.count >= 2 else { return }
+        channelNames = Array(header.dropFirst(2))
+
+        points = rows.compactMap { cells -> LogSamplePoint? in
+            guard cells.count == header.count, let elapsed = Double(cells[1]) else { return nil }
+            var values: [String: Double] = [:]
+            for i in 2..<header.count where !cells[i].isEmpty {
+                if let v = Double(cells[i]) { values[header[i]] = v }
+            }
+            return LogSamplePoint(elapsed: elapsed, values: values)
+        }
+
+        // Default to a couple of commonly-watched channels if present, so the
+        // graph isn't empty on first open; otherwise just take the first one.
+        let preferredDefaults = ["Engine Speed", "AFR", "Boost/Vacuum", "MAP"]
+        let defaults = preferredDefaults.filter(channelNames.contains)
+        selectedChannels = Array((defaults.isEmpty ? Array(channelNames.prefix(1)) : defaults).prefix(maxSelectedChannels))
+    }
+
+    /// The X value for one sample, under whatever `xAxisChannel` is
+    /// currently chosen - elapsed seconds for the "Time" sentinel, or that
+    /// channel's own reading for that row (nil if this row didn't have one,
+    /// in which case the point is simply skipped, same as a missing Y value).
+    private func xValue(for point: LogSamplePoint) -> Double? {
+        xAxisChannel == "Time" ? point.elapsed : point.values[xAxisChannel]
+    }
+
+    /// Linear nearest-X-value search. Rows aren't necessarily sorted by X
+    /// once the X axis is some channel other than time (RPM can rise and
+    /// fall), so this can't assume monotonic order the way a pure time
+    /// axis would allow - a full scan is simple and plenty fast for the
+    /// sizes these logs actually reach (hundreds to a few thousand rows).
+    private func nearestPoint(to x: Double) -> LogSamplePoint? {
+        points.compactMap { p -> (LogSamplePoint, Double)? in
+            guard let xv = xValue(for: p) else { return nil }
+            return (p, abs(xv - x))
+        }.min { $0.1 < $1.1 }?.0
+    }
+
+    /// Chart Y-position for one channel at one sample. With exactly one
+    /// channel selected this is the real value (real axis, real scale).
+    /// With more than one selected, each channel is independently min-max
+    /// normalized to 0-1 so differing units/ranges (e.g. RPM next to AFR)
+    /// don't flatten the smaller one - a shape-comparison view, not a
+    /// literal one. The scrub readout below the chart always shows true
+    /// values regardless, since that's what answers "what was this reading."
+    private func plotValue(_ point: LogSamplePoint, channel: String) -> Double? {
+        guard let raw = point.values[channel] else { return nil }
+        guard selectedChannels.count > 1 else { return raw }
+        let series = points.compactMap { $0.values[channel] }
+        guard let lo = series.min(), let hi = series.max(), hi > lo else { return 0.5 }
+        return (raw - lo) / (hi - lo)
+    }
+
+    private func toggleChannel(_ name: String) {
+        if let idx = selectedChannels.firstIndex(of: name) {
+            selectedChannels.remove(at: idx)
+        } else if selectedChannels.count < maxSelectedChannels {
+            selectedChannels.append(name)
+        }
+    }
+
+    private func formatted(_ value: Double?) -> String {
+        guard let value else { return "--" }
+        return abs(value) >= 1000 ? String(format: "%.0f", value) : String(format: "%.2f", value)
     }
 
     private func parseCSVLine(_ line: String) -> [String] {
