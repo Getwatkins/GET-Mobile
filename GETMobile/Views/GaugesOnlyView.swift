@@ -6,12 +6,25 @@ import SwiftUI
 struct GaugesOnlyView: View {
     @ObservedObject var session: GaugeSessionViewModel
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
+    /// `.compact` is the reliable iPhone-landscape signal (unlike
+    /// horizontalSizeClass, which stays .compact in BOTH orientations on
+    /// most iPhones) - this is what actually changes the layout below.
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    private var isLandscapeCompact: Bool { verticalSizeClass == .compact }
+
+    /// 2 columns in portrait (unchanged). 3 in landscape: with a square
+    /// aspectRatio(1, .fit) gauge dial sized by its column's width, keeping
+    /// 2 columns in landscape just makes each dial far TALLER (columns get
+    /// much wider on a landscape screen, and height follows width 1:1) -
+    /// exactly backwards from what a short landscape viewport needs. 3
+    /// columns both narrows (so each dial shrinks) and drops the grid from
+    /// 3 rows to 2 for 6 gauges.
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: isLandscapeCompact ? 3 : 2)
+    }
 
     var body: some View {
+        GeometryReader { outerGeo in
         ScrollView {
             VStack(spacing: 16) {
                 if session.isDemoMode {
@@ -56,7 +69,13 @@ struct GaugesOnlyView: View {
 
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(session.slots) { slot in
-                        GaugeSlotCardView(slot: slot, session: session, isDigitalStyle: session.isDigitalStyle)
+                        GaugeSlotCardView(
+                            slot: slot, session: session, isDigitalStyle: session.isDigitalStyle,
+                            // Only capped in landscape - portrait keeps its
+                            // existing natural (uncapped) square sizing,
+                            // which was already fine there.
+                            compactDialHeight: isLandscapeCompact ? landscapeDialHeight(viewportHeight: outerGeo.size.height) : nil
+                        )
                     }
                 }
                 .padding(.horizontal)
@@ -69,6 +88,7 @@ struct GaugesOnlyView: View {
                 }
             }
             .padding(.bottom, 24)
+        }
         }
         .background(GETTheme.background.ignoresSafeArea())
         .navigationTitle("Gauges")
@@ -84,5 +104,24 @@ struct GaugesOnlyView: View {
             // sooner instead of relying on that alone).
             session.stopLive()
         }
+    }
+
+    /// How tall to force each gauge's dial in landscape so 2 rows of 3
+    /// actually fit the real viewport instead of each dial claiming a full
+    /// column-width-tall square (see the `columns` comment above). Rough
+    /// budget, not pixel-perfect: ~90pt for the demo banner + start/stop row
+    /// above the grid, ~40pt per tile for its MIN/MAX row + "tap to change"
+    /// hint + padding below the dial, 12pt of row spacing between the 2 rows.
+    /// On a genuinely short viewport this can still floor out at 70pt rather
+    /// than shrink the dial to something illegibly small - at that point the
+    /// honest answer is that a short scroll is better than an unreadable
+    /// gauge, not that every device can fit six full dials with zero scroll.
+    private func landscapeDialHeight(viewportHeight: CGFloat) -> CGFloat {
+        let chromeAboveGrid: CGFloat = session.isDemoMode ? 130 : 90
+        let rows: CGFloat = ceil(CGFloat(session.slots.count) / 3.0)
+        let reservedPerTile: CGFloat = 40
+        let available = max(viewportHeight - chromeAboveGrid, 160)
+        let perRow = (available - (rows - 1) * 12) / rows
+        return max(perRow - reservedPerTile, 70)
     }
 }

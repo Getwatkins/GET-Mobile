@@ -319,6 +319,9 @@ final class UdsExplorerSession: ObservableObject {
                     activeSession = .programming
                 } catch {
                     probeLog("  -> Still rejected: \(error.localizedDescription)")
+                    if let nre = error as? UdsNegativeResponseException, nre.negativeResponseCode == UdsNegativeResponseCode.conditionsNotCorrect.rawValue {
+                        probeLog("  -> NRC 0x22 (conditionsNotCorrect) most commonly means an environmental precondition isn't met - on most ECUs, that the engine must be OFF (ignition on, engine not running) to enter Programming session. If the engine was running for this test, try again with it off.")
+                    }
                     probeLog("Staying in Extended Diagnostic session for the SecurityAccess attempt below.")
                 }
             } catch {

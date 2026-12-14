@@ -8,6 +8,13 @@ struct GaugeSlotCardView: View {
     @ObservedObject var slot: GaugeSlot
     @ObservedObject var session: GaugeSessionViewModel
     let isDigitalStyle: Bool
+    /// Portrait (nil): unchanged, GaugeView's own aspectRatio(1, .fit) sizes
+    /// the dial to its column's width with no height constraint, as before.
+    /// Landscape (non-nil, from GaugesOnlyView.landscapeDialHeight): caps
+    /// the dial's height explicitly, so aspectRatio(1, .fit) picks the
+    /// smaller of width-derived or height-derived size instead of always
+    /// growing to match a landscape-widened column.
+    var compactDialHeight: CGFloat? = nil
 
     @State private var showVariablePicker = false
 
@@ -44,6 +51,7 @@ struct GaugeSlotCardView: View {
                 warnMax: nil,
                 isDigitalStyle: isDigitalStyle
             )
+            .frame(height: compactDialHeight)
 
             HStack(spacing: 18) {
                 minMaxText(title: "MIN", value: slot.observedMin)

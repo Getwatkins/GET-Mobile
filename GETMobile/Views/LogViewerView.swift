@@ -178,7 +178,18 @@ private struct LogDetailView: View {
     @State private var showDeleteConfirm = false
     @Environment(\.dismiss) private var dismiss
 
-    private let columnWidth: CGFloat = 92
+    /// Pinch-to-zoom for the table: `committedZoom` persists between
+    /// gestures, `gestureZoom` is the in-progress pinch delta since the
+    /// last one ended - the standard SwiftUI pattern for a gesture whose
+    /// effect should accumulate rather than reset to 1x every time a new
+    /// pinch starts. Clamped to 0.5x-3x so cells can't shrink to nothing or
+    /// grow enough to make a single row wider than the screen is useful.
+    @State private var committedZoom: CGFloat = 1.0
+    @GestureState private var gestureZoom: CGFloat = 1.0
+    private var effectiveZoom: CGFloat { committedZoom * gestureZoom }
+    private let baseColumnWidth: CGFloat = 92
+    private let baseCellFontSize: CGFloat = 11
+    private var columnWidth: CGFloat { baseColumnWidth * effectiveZoom }
     private let maxSelectedChannels = 4
     private let seriesColors: [Color] = [GETTheme.amber, .cyan, .green, .pink]
 
@@ -274,7 +285,14 @@ private struct LogDetailView: View {
     }
 
     private var table: some View {
-        ScrollView(.horizontal) {
+        let pinch = MagnificationGesture()
+            .updating($gestureZoom) { value, state, _ in state = value }
+            .onEnded { value in
+                committedZoom = min(max(committedZoom * value, 0.5), 3.0)
+            }
+        let resetZoom = TapGesture(count: 2).onEnded { committedZoom = 1.0 }
+
+        return ScrollView(.horizontal) {
             VStack(alignment: .leading, spacing: 0) {
                 tableRow(header, isHeader: true)
                 Divider()
@@ -288,6 +306,8 @@ private struct LogDetailView: View {
                 }
             }
         }
+        .gesture(pinch)
+        .gesture(resetZoom)
     }
 
     private var graph: some View {
@@ -417,11 +437,11 @@ private struct LogDetailView: View {
         HStack(spacing: 0) {
             ForEach(cells.indices, id: \.self) { i in
                 Text(cells[i].isEmpty ? "--" : cells[i])
-                    .font(.system(size: 11, weight: isHeader ? .bold : .regular, design: .monospaced))
+                    .font(.system(size: baseCellFontSize * effectiveZoom, weight: isHeader ? .bold : .regular, design: .monospaced))
                     .foregroundColor(isHeader ? GETTheme.amber : (cells[i].isEmpty ? .gray : GETTheme.valueWhite))
                     .lineLimit(1)
                     .frame(width: columnWidth, alignment: .leading)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 5 * effectiveZoom)
                     .padding(.horizontal, 4)
             }
         }
