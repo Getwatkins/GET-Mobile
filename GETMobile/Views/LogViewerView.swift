@@ -177,6 +177,11 @@ private struct LogDetailView: View {
     @State private var loadError: String?
     @State private var showDeleteConfirm = false
     @Environment(\.dismiss) private var dismiss
+    /// `.compact` on an iPhone means "short vertically" - i.e. landscape.
+    /// Driven by the environment rather than UIScreen/UIDevice so it tracks
+    /// rotation automatically and SwiftUI re-lays-out the graph for it.
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    private var isLandscape: Bool { verticalSizeClass == .compact }
 
     /// Pinch-to-zoom for the table: `committedZoom` persists between
     /// gestures, `gestureZoom` is the in-progress pinch delta since the
@@ -351,121 +356,51 @@ private struct LogDetailView: View {
     }
 
     private var graph: some View {
-        // Wrapped in a ScrollView: in landscape (or any short viewport) the
-        // chart + legend + readout chips can exceed the visible height, and
-        // unlike the table (which scrolls itself) this view previously had
-        // no scroll container at all - the readout at the bottom had
-        // nowhere to go but off-screen. The chart's own scrub-drag overlay
-        // still takes priority for touches that start on the chart itself;
-        // this just gives the rest of the content somewhere to scroll.
-        ScrollView {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Button {
-                    showChannelPicker = true
-                } label: {
-                    Label("\(selectedChannels.count) channel\(selectedChannels.count == 1 ? "" : "s")", systemImage: "waveform.path.ecg")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-
-                Spacer()
-
-                HStack(spacing: 6) {
-                    Text("X axis:").font(.system(size: 12)).foregroundColor(.gray)
-                    Picker("X axis", selection: $xAxisChannel) {
-                        Text("Time").tag("Time")
-                        ForEach(channelNames, id: \.self) { name in
-                            Text(name).tag(name)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                }
-            }
-            .padding(.horizontal, 10)
-
-            if selectedChannels.isEmpty {
-                Text("Pick at least one channel to plot.")
-                    .font(.system(size: 13))
-                    .foregroundColor(.gray)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        Group {
+            if isLandscape {
+                landscapeGraph
             } else {
-                if selectedChannels.count > 1 {
-                    Text("Multiple channels: each is scaled 0-1 here to compare shape - the readout below still shows real values.")
-                        .font(.system(size: 10))
-                        .foregroundColor(.gray)
-                        .padding(.horizontal, 10)
-                }
-
-                Chart {
-                    ForEach(selectedChannels, id: \.self) { channel in
-                        ForEach(points.indices, id: \.self) { i in
-                            let point = points[i]
-                            if let x = xValue(for: point), let y = plotValue(point, channel: channel) {
-                                LineMark(
-                                    x: .value(xAxisChannel, x),
-                                    y: .value(channel, y)
-                                )
-                                .foregroundStyle(by: .value("Channel", channel))
-                            }
-                        }
-                    }
-                    if let scrubX, let nearest = nearestPoint(to: scrubX), let nx = xValue(for: nearest) {
-                        RuleMark(x: .value(xAxisChannel, nx))
-                            .foregroundStyle(.gray.opacity(0.5))
-                    }
-                }
-                .chartForegroundStyleScale(domain: selectedChannels, range: Array(seriesColors.prefix(selectedChannels.count)))
-                .chartLegend(position: .top, alignment: .leading)
-                .if(selectedChannels.count > 1) { chart in
-                    chart.chartYAxis(.hidden)
-                }
-                .if(visibleXRange != nil) { chart in
-                    chart.chartXScale(domain: visibleXRange!)
-                }
-                .frame(height: 220)
-                .padding(.horizontal, 6)
-                .chartOverlay { proxy in
-                    GeometryReader { geo in
-                        Rectangle()
-                            .fill(.clear)
-                            .contentShape(Rectangle())
-                            .gesture(
-                                DragGesture(minimumDistance: 0)
-                                    .onChanged { value in
-                                        let originX = geo[proxy.plotAreaFrame].origin.x
-                                        let x = value.location.x - originX
-                                        if let xv: Double = proxy.value(atX: x) {
-                                            scrubX = xv
-                                        }
-                                    }
-                            )
-                    }
-                }
-                // Two-finger pinch and the one-finger scrub drag above
-                // naturally don't compete for the same touches, so this is
-                // simultaneous rather than needing explicit priority.
-                .simultaneousGesture(
-                    MagnificationGesture()
-                        .updating($gestureGraphZoom) { value, state, _ in state = value }
-                        .onEnded { value in
-                            committedGraphZoom = min(max(committedGraphZoom * value, 1.0), 40.0)
-                        }
-                )
-                .simultaneousGesture(
-                    TapGesture(count: 2).onEnded { committedGraphZoom = 1.0 }
-                )
-
-                if effectiveGraphZoom > 1.01 {
-                    Text("Zoomed - double-tap the chart to reset.")
-                        .font(.system(size: 10))
-                        .foregroundColor(.gray)
-                        .padding(.horizontal, 10)
-                }
-
-                readout
+                portraitGraph
             }
         }
-        .padding(.top, 8)
+    }
+
+    /// Portrait: unchanged from before - stacked top to bottom, wrapped in
+    /// a ScrollView as a safety net for unusually tall chrome (long channel
+    /// names, Dynamic Type, etc.), since there's normally plenty of height
+    /// to spare in this orientation.
+    private var portraitGraph: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                graphControls
+
+                if selectedChannels.isEmpty {
+                    Text("Pick at least one channel to plot.")
+                        .font(.system(size: 13))
+                        .foregroundColor(.gray)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    if selectedChannels.count > 1 {
+                        Text("Multiple channels: each is scaled 0-1 here to compare shape - the readout below still shows real values.")
+                            .font(.system(size: 10))
+                            .foregroundColor(.gray)
+                            .padding(.horizontal, 10)
+                    }
+
+                    chartView(showLegend: true, flexibleHeight: false)
+
+                    if effectiveGraphZoom > 1.01 {
+                        Text("Zoomed - double-tap the chart to reset.")
+                            .font(.system(size: 10))
+                            .foregroundColor(.gray)
+                            .padding(.horizontal, 10)
+                    }
+
+                    readout
+                }
+            }
+            .padding(.top, 8)
+        }
         .onChange(of: xAxisChannel) { _ in
             committedGraphZoom = 1.0
             scrubX = nil
@@ -473,6 +408,220 @@ private struct LogDetailView: View {
         .onChange(of: selectedChannels) { _ in
             committedGraphZoom = 1.0
         }
+    }
+
+    /// Landscape: this is the fix. The old layout just stacked controls,
+    /// chart, legend and readout chips vertically and hoped they fit a
+    /// landscape phone's much shorter height - they didn't, so the readout
+    /// (the actual values) ended up needing a scroll to reach. Instead,
+    /// this puts the chart on the left and a narrow legend+readout column
+    /// on the right, and sizes everything with maxHeight: .infinity instead
+    /// of a ScrollView, so the whole thing is laid out to fit the screen
+    /// height exactly rather than overflowing it.
+    private var landscapeGraph: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                graphControls
+
+                if selectedChannels.isEmpty {
+                    Text("Pick at least one channel to plot.")
+                        .font(.system(size: 13))
+                        .foregroundColor(.gray)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    // Chart's own built-in legend is hidden here (it costs
+                    // vertical space the short screen doesn't have) in favor
+                    // of the compact one in the side column.
+                    chartView(showLegend: false, flexibleHeight: true)
+
+                    if effectiveGraphZoom > 1.01 {
+                        Text("Zoomed - double-tap to reset.")
+                            .font(.system(size: 9))
+                            .foregroundColor(.gray)
+                            .padding(.horizontal, 10)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if !selectedChannels.isEmpty {
+                // A ScrollView here is a safety net, not the normal path:
+                // with up to 4 channels the compact rows below are sized to
+                // fit a landscape phone's height without scrolling, but an
+                // extreme case (smallest phone, largest Dynamic Type)
+                // shouldn't be able to clip content outright.
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if selectedChannels.count > 1 {
+                            compactLegend
+                        }
+                        compactReadout
+                    }
+                }
+                .frame(width: 150)
+            }
+        }
+        .padding(.top, 4)
+        .onChange(of: xAxisChannel) { _ in
+            committedGraphZoom = 1.0
+            scrubX = nil
+        }
+        .onChange(of: selectedChannels) { _ in
+            committedGraphZoom = 1.0
+        }
+    }
+
+    private var graphControls: some View {
+        HStack {
+            Button {
+                showChannelPicker = true
+            } label: {
+                Label("\(selectedChannels.count) channel\(selectedChannels.count == 1 ? "" : "s")", systemImage: "waveform.path.ecg")
+                    .font(.system(size: 12, weight: .semibold))
+            }
+
+            Spacer()
+
+            HStack(spacing: 6) {
+                Text("X axis:").font(.system(size: 12)).foregroundColor(.gray)
+                Picker("X axis", selection: $xAxisChannel) {
+                    Text("Time").tag("Time")
+                    ForEach(channelNames, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+        }
+        .padding(.horizontal, 10)
+    }
+
+    /// The Chart itself plus every gesture/scale modifier it needs -
+    /// shared between portrait and landscape so the two layouts can't
+    /// silently drift apart on scrub/zoom/scaling behavior. `showLegend`
+    /// toggles the chart's own built-in legend (on in portrait, off in
+    /// landscape where `compactLegend` replaces it); `flexibleHeight`
+    /// toggles between the old fixed 220pt (portrait) and filling whatever
+    /// vertical space is available (landscape).
+    @ViewBuilder
+    private func chartView(showLegend: Bool, flexibleHeight: Bool) -> some View {
+        Chart {
+            ForEach(selectedChannels, id: \.self) { channel in
+                ForEach(points.indices, id: \.self) { i in
+                    let point = points[i]
+                    if let x = xValue(for: point), let y = plotValue(point, channel: channel) {
+                        LineMark(
+                            x: .value(xAxisChannel, x),
+                            y: .value(channel, y)
+                        )
+                        .foregroundStyle(by: .value("Channel", channel))
+                    }
+                }
+            }
+            if let scrubX, let nearest = nearestPoint(to: scrubX), let nx = xValue(for: nearest) {
+                RuleMark(x: .value(xAxisChannel, nx))
+                    .foregroundStyle(.gray.opacity(0.5))
+            }
+        }
+        .chartForegroundStyleScale(domain: selectedChannels, range: Array(seriesColors.prefix(selectedChannels.count)))
+        .if(showLegend) { chart in
+            chart.chartLegend(position: .top, alignment: .leading)
+        }
+        .if(!showLegend) { chart in
+            chart.chartLegend(.hidden)
+        }
+        .if(selectedChannels.count > 1) { chart in
+            chart.chartYAxis(.hidden)
+        }
+        .if(visibleXRange != nil) { chart in
+            chart.chartXScale(domain: visibleXRange!)
+        }
+        .if(flexibleHeight) { chart in
+            chart.frame(maxHeight: .infinity)
+        }
+        .if(!flexibleHeight) { chart in
+            chart.frame(height: 220)
+        }
+        .padding(.horizontal, 6)
+        .chartOverlay { proxy in
+            GeometryReader { geo in
+                Rectangle()
+                    .fill(.clear)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                let originX = geo[proxy.plotAreaFrame].origin.x
+                                let x = value.location.x - originX
+                                if let xv: Double = proxy.value(atX: x) {
+                                    scrubX = xv
+                                }
+                            }
+                    )
+            }
+        }
+        // Two-finger pinch and the one-finger scrub drag above naturally
+        // don't compete for the same touches, so this is simultaneous
+        // rather than needing explicit priority.
+        .simultaneousGesture(
+            MagnificationGesture()
+                .updating($gestureGraphZoom) { value, state, _ in state = value }
+                .onEnded { value in
+                    committedGraphZoom = min(max(committedGraphZoom * value, 1.0), 40.0)
+                }
+        )
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded { committedGraphZoom = 1.0 }
+        )
+    }
+
+    /// Landscape-only stand-in for the chart's built-in legend: same
+    /// series-color dots, in a vertical list instead of a horizontal row,
+    /// since a narrow side column has width to spare but not height.
+    private var compactLegend: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(selectedChannels.enumerated()), id: \.offset) { index, channel in
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(seriesColors[index % seriesColors.count])
+                        .frame(width: 7, height: 7)
+                    Text(channel)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.gray)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    /// Landscape-only, narrower stand-in for `readout`: single column
+    /// instead of a 2-up grid, smaller type, so up to 4 channels' values
+    /// fit in a 150pt-wide side column without needing their own scroll.
+    private var compactReadout: some View {
+        Group {
+            if let scrubX, let nearest = nearestPoint(to: scrubX) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(xAxisChannel == "Time" ? "t = \(formatted(nearest.elapsed))s" : "\(xAxisChannel) = \(formatted(nearest.values[xAxisChannel]))")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(.gray)
+                    ForEach(selectedChannels, id: \.self) { channel in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(channel).font(.system(size: 9, weight: .semibold)).foregroundColor(.gray).lineLimit(1)
+                            Text(formatted(nearest.values[channel]))
+                                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                                .foregroundColor(.white)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                        .background(GETTheme.panelBackground)
+                        .cornerRadius(6)
+                    }
+                }
+            } else {
+                Text("Tap or drag the chart to inspect a point.")
+                    .font(.system(size: 9))
+                    .foregroundColor(.gray)
+            }
         }
     }
 

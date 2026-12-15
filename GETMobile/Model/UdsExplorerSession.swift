@@ -285,9 +285,55 @@ final class UdsExplorerSession: ObservableObject {
         flashReadinessLines.append("[\(stamp)] \(line)")
     }
 
+    /// Runs an async UDS call and reports how long it took alongside
+    /// whether it succeeded, so every step of the probe can log its own
+    /// timing next to its outcome instead of just a bare accept/reject.
+    private func timedCall<T>(_ body: () async throws -> T) async -> (result: Result<T, Error>, ms: Int) {
+        let start = Date()
+        do {
+            let value = try await body()
+            return (.success(value), Int(Date().timeIntervalSince(start) * 1000))
+        } catch {
+            return (.failure(error), Int(Date().timeIntervalSince(start) * 1000))
+        }
+    }
+
+    /// Reads one named channel from whichever catalog is active for the
+    /// current `EcuFamily`, decoded the same way the gauges/logger do
+    /// (`DidValueDecoder`). Returns nil - rather than guessing at a DID -
+    /// when this family's verified catalog has no entry by that name, so
+    /// this can never end up reading an unconfirmed DID just to fill in a
+    /// log line.
+    private func readSupplementalReading(_ name: String, client: UdsClient) async -> String? {
+        guard let entry = EcuFamily.current.catalog.first(where: { $0.name == name }) else { return nil }
+        do {
+            let data = try await client.readDataByIdentifier(entry.did)
+            let (text, _) = DidValueDecoder.decode(entry, from: data)
+            return text
+        } catch {
+            return "\(name): read failed (\(error.localizedDescription))"
+        }
+    }
+
     private func probeFlashReadiness(client: UdsClient) async {
         probeLog("Flash readiness probe - \(selectedModule.title) (TX \(hexID(selectedModule.txID)) / RX \(hexID(selectedModule.rxID)))")
         probeLog("No SecurityAccess key will be computed or sent at any point. Ends by returning to Default session.")
+
+        // Baseline readings up front, before any session change, so they
+        // describe the conditions this specific run was actually tested
+        // under - the point of logging these is to turn "same result
+        // again" into comparable data across runs, not just a note.
+        probeLog("Capturing baseline readings for this run...")
+        if let voltage = await readSupplementalReading("Battery Voltage", client: client) {
+            probeLog("  -> \(voltage)")
+        } else {
+            probeLog("  -> Battery Voltage: no verified DID for \(EcuFamily.current.shortTitle) in this catalog.")
+        }
+        if let gear = await readSupplementalReading("Gear", client: client) {
+            probeLog("  -> Gear/PRNDL: \(gear)")
+        } else {
+            probeLog("  -> Gear/PRNDL: no verified DID for \(EcuFamily.current.shortTitle) - the TCU scan for this family found no standard PID covering gear position, so this can't be read automatically. Note it by hand if it might matter for this run.")
+        }
 
         var activeSession: UdsSession = .default
 
@@ -300,58 +346,63 @@ final class UdsExplorerSession: ObservableObject {
         // attempt to find a way around anything - no SecurityAccess request
         // happens until a session is settled on below.
         probeLog("Requesting Programming session (0x10 02)...")
-        do {
-            try await client.changeSession(.programming)
-            probeLog("  -> Accepted - ECU is now in Programming session.")
+        let (directResult, directMs) = await timedCall { try await client.changeSession(.programming) }
+        switch directResult {
+        case .success:
+            probeLog("  -> Accepted (\(directMs) ms) - ECU is now in Programming session.")
             activeSession = .programming
-        } catch {
-            probeLog("  -> Rejected: \(error.localizedDescription)")
+        case .failure(let error):
+            probeLog("  -> Rejected after \(directMs) ms: \(error.localizedDescription)")
             probeLog("Requesting Extended Diagnostic session (0x10 03) instead...")
-            do {
-                try await client.changeSession(.extendedDiagnostic)
-                probeLog("  -> Accepted - ECU is now in Extended Diagnostic session.")
+            let (extendedResult, extendedMs) = await timedCall { try await client.changeSession(.extendedDiagnostic) }
+            switch extendedResult {
+            case .success:
+                probeLog("  -> Accepted (\(extendedMs) ms) - ECU is now in Extended Diagnostic session.")
                 activeSession = .extendedDiagnostic
 
                 probeLog("Retrying Programming session (0x10 02) now that Extended is active...")
-                do {
-                    try await client.changeSession(.programming)
-                    probeLog("  -> Accepted - ECU is now in Programming session.")
+                let (retryResult, retryMs) = await timedCall { try await client.changeSession(.programming) }
+                switch retryResult {
+                case .success:
+                    probeLog("  -> Accepted (\(retryMs) ms) - ECU is now in Programming session.")
                     activeSession = .programming
-                } catch {
-                    probeLog("  -> Still rejected: \(error.localizedDescription)")
-                    if let nre = error as? UdsNegativeResponseException, nre.negativeResponseCode == UdsNegativeResponseCode.conditionsNotCorrect.rawValue {
-                        probeLog("  -> NRC 0x22 (conditionsNotCorrect) most commonly means an environmental precondition isn't met - on most ECUs, that the engine must be OFF (ignition on, engine not running) to enter Programming session. If the engine was running for this test, try again with it off.")
+                case .failure(let retryError):
+                    probeLog("  -> Still rejected after \(retryMs) ms: \(retryError.localizedDescription)")
+                    if let nre = retryError as? UdsNegativeResponseException, nre.negativeResponseCode == UdsNegativeResponseCode.conditionsNotCorrect.rawValue {
+                        probeLog("  -> NRC 0x22 (conditionsNotCorrect) most commonly means an environmental precondition isn't met - on most ECUs, that the engine must be OFF. If key-on/engine-off already gave this same result on a previous run, compare this run's baseline readings above against that one: voltage, gear/PRNDL (where available), and how long each step above took are the variables most likely to explain the difference, if there is one.")
                     }
                     probeLog("Staying in Extended Diagnostic session for the SecurityAccess attempt below.")
                 }
-            } catch {
-                probeLog("  -> Rejected too: \(error.localizedDescription)")
+            case .failure(let extendedError):
+                probeLog("  -> Rejected too after \(extendedMs) ms: \(extendedError.localizedDescription)")
                 probeLog("Staying in Default session for the SecurityAccess attempt below - many ECUs will simply refuse it from here, which is itself useful to know.")
             }
         }
 
         probeLog("Requesting SecurityAccess seed at level 0x11 (standard VAG SA2 request-seed level) from \(activeSession) session...")
-        do {
-            let seed = try await client.requestSeed(level: 0x11)
+        let (seedResult, seedMs) = await timedCall { try await client.requestSeed(level: 0x11) }
+        switch seedResult {
+        case .success(let seed):
             let seedBytes = [UInt8](seed)
             let hexSeed = seedBytes.map { String(format: "%02X", $0) }.joined(separator: " ")
-            probeLog("  -> ECU returned a seed: \(hexSeed.isEmpty ? "(empty)" : hexSeed) (\(seedBytes.count) byte(s)).")
+            probeLog("  -> ECU returned a seed after \(seedMs) ms: \(hexSeed.isEmpty ? "(empty)" : hexSeed) (\(seedBytes.count) byte(s)).")
             if !seedBytes.isEmpty, !seedBytes.contains(where: { $0 != 0 }) {
                 probeLog("  -> Seed is all-zero, which on VAG ECUs conventionally signals \"already unlocked\" for this level/session.")
             }
             probeLog("  -> Confirms this ECU answers SecurityAccess level 0x11 from \(activeSession) session and shows its seed length/format. Nothing was unlocked - no key was computed or sent.")
-        } catch {
-            probeLog("  -> Rejected: \(error.localizedDescription)")
+        case .failure(let error):
+            probeLog("  -> Rejected after \(seedMs) ms: \(error.localizedDescription)")
             probeLog("  -> Level 0x11 isn't the level this ECU accepts from \(activeSession) session (already tried the standard Default -> Extended -> Programming sequence above). Finding the actual level would need documentation specific to this ECU/software version - not something to find by trying more numbers here.")
         }
 
         if activeSession != .default {
             probeLog("Returning to Default session (0x10 01)...")
-            do {
-                try await client.changeSession(.default)
-                probeLog("  -> Done.")
-            } catch {
-                probeLog("  -> Returning to Default session failed: \(error.localizedDescription). A power cycle (ignition off/on) will reset the ECU's session if it's still stuck in \(activeSession).")
+            let (resetResult, resetMs) = await timedCall { try await client.changeSession(.default) }
+            switch resetResult {
+            case .success:
+                probeLog("  -> Done (\(resetMs) ms).")
+            case .failure(let error):
+                probeLog("  -> Returning to Default session failed after \(resetMs) ms: \(error.localizedDescription). A power cycle (ignition off/on) will reset the ECU's session if it's still stuck in \(activeSession).")
             }
         }
 
