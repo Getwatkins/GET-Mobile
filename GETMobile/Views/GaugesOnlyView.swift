@@ -41,7 +41,14 @@ struct GaugesOnlyView: View {
                 // gives back roughly a full row of vertical space, which is
                 // what was pushing the bottom two gauges' MIN/MAX off screen
                 // without a scroll on a phone-sized viewport.
-                HStack(spacing: 10) {
+                // Grouped close together and centered, rather than pushed to
+                // opposite edges by an expanding Spacer between them - the
+                // two controls are used together (start live, then pick a
+                // style), so the gap between THEM should be small; any
+                // leftover space belongs at the outer edges instead.
+                HStack(spacing: 14) {
+                    Spacer(minLength: 0)
+
                     Button(action: session.isLive ? session.stopLive : session.startLive) {
                         Text(session.isLive ? "Stop Live" : "Start Live").bold()
                             .padding(.horizontal, 18)
@@ -50,8 +57,6 @@ struct GaugesOnlyView: View {
                             .foregroundColor(.black)
                             .cornerRadius(8)
                     }
-
-                    Spacer(minLength: 8)
 
                     HStack(spacing: 8) {
                         Text("Gauge style:").foregroundColor(.gray).font(.system(size: 13))
@@ -64,6 +69,8 @@ struct GaugesOnlyView: View {
                     .background(GETTheme.panelBackground)
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(GETTheme.border, lineWidth: 1))
                     .cornerRadius(6)
+
+                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal)
 

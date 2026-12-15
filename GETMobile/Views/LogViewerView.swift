@@ -191,6 +191,46 @@ private struct LogDetailView: View {
     private let baseCellFontSize: CGFloat = 11
     private var columnWidth: CGFloat { baseColumnWidth * effectiveZoom }
     private let maxSelectedChannels = 4
+
+    /// Pinch-to-zoom for the GRAPH - separate state from the table's zoom
+    /// above, since this one narrows the chart's X-axis domain rather than
+    /// scaling cell size. Same accumulating committed+gesture pattern.
+    /// 1.0 = fully zoomed out (the whole X range); higher = a narrower
+    /// visible window. Floored at 1.0 (can't zoom out past the full range)
+    /// and capped at 40x so the visible window can't collapse to nothing.
+    @State private var committedGraphZoom: CGFloat = 1.0
+    @GestureState private var gestureGraphZoom: CGFloat = 1.0
+    private var effectiveGraphZoom: CGFloat { committedGraphZoom * gestureGraphZoom }
+
+    /// The full X extent of whatever's currently plotted, under the
+    /// current xAxisChannel - recomputed from `points` rather than cached,
+    /// since it has to change whenever xAxisChannel or the channel
+    /// selection changes (a non-time channel's range is nothing like
+    /// elapsed seconds).
+    private var fullXRange: ClosedRange<Double>? {
+        let xs = points.compactMap { xValue(for: $0) }
+        guard let lo = xs.min(), let hi = xs.max(), hi > lo else { return nil }
+        return lo...hi
+    }
+
+    /// The chart's actual visible domain once zoom is applied: a window of
+    /// `fullWidth / effectiveGraphZoom`, centered on wherever's currently
+    /// scrubbed (so zooming in happens around the point of interest rather
+    /// than always snapping back to the middle), or the full range's own
+    /// center if nothing's been scrubbed yet. Clamped back inside the full
+    /// range at the edges rather than letting the window run past the data.
+    private var visibleXRange: ClosedRange<Double>? {
+        guard let full = fullXRange else { return nil }
+        guard effectiveGraphZoom > 1.01 else { return full }
+        let fullWidth = full.upperBound - full.lowerBound
+        let windowWidth = fullWidth / effectiveGraphZoom
+        let center = scrubX ?? (full.lowerBound + fullWidth / 2)
+        var lo = center - windowWidth / 2
+        var hi = center + windowWidth / 2
+        if lo < full.lowerBound { hi += full.lowerBound - lo; lo = full.lowerBound }
+        if hi > full.upperBound { lo -= hi - full.upperBound; hi = full.upperBound }
+        return max(lo, full.lowerBound)...min(hi, full.upperBound)
+    }
     private let seriesColors: [Color] = [GETTheme.amber, .cyan, .green, .pink]
 
     var body: some View {
@@ -311,6 +351,14 @@ private struct LogDetailView: View {
     }
 
     private var graph: some View {
+        // Wrapped in a ScrollView: in landscape (or any short viewport) the
+        // chart + legend + readout chips can exceed the visible height, and
+        // unlike the table (which scrolls itself) this view previously had
+        // no scroll container at all - the readout at the bottom had
+        // nowhere to go but off-screen. The chart's own scrub-drag overlay
+        // still takes priority for touches that start on the chart itself;
+        // this just gives the rest of the content somewhere to scroll.
+        ScrollView {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button {
@@ -371,6 +419,9 @@ private struct LogDetailView: View {
                 .if(selectedChannels.count > 1) { chart in
                     chart.chartYAxis(.hidden)
                 }
+                .if(visibleXRange != nil) { chart in
+                    chart.chartXScale(domain: visibleXRange!)
+                }
                 .frame(height: 220)
                 .padding(.horizontal, 6)
                 .chartOverlay { proxy in
@@ -390,11 +441,39 @@ private struct LogDetailView: View {
                             )
                     }
                 }
+                // Two-finger pinch and the one-finger scrub drag above
+                // naturally don't compete for the same touches, so this is
+                // simultaneous rather than needing explicit priority.
+                .simultaneousGesture(
+                    MagnificationGesture()
+                        .updating($gestureGraphZoom) { value, state, _ in state = value }
+                        .onEnded { value in
+                            committedGraphZoom = min(max(committedGraphZoom * value, 1.0), 40.0)
+                        }
+                )
+                .simultaneousGesture(
+                    TapGesture(count: 2).onEnded { committedGraphZoom = 1.0 }
+                )
+
+                if effectiveGraphZoom > 1.01 {
+                    Text("Zoomed - double-tap the chart to reset.")
+                        .font(.system(size: 10))
+                        .foregroundColor(.gray)
+                        .padding(.horizontal, 10)
+                }
 
                 readout
             }
         }
         .padding(.top, 8)
+        .onChange(of: xAxisChannel) { _ in
+            committedGraphZoom = 1.0
+            scrubX = nil
+        }
+        .onChange(of: selectedChannels) { _ in
+            committedGraphZoom = 1.0
+        }
+        }
     }
 
     /// Real values (never the 0-1 normalized chart position) for whatever
