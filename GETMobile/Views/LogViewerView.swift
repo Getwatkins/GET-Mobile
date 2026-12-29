@@ -43,7 +43,7 @@ struct LogViewerView: View {
                 centeredMessage(loadError, systemImage: "exclamationmark.triangle")
             } else if files.isEmpty {
                 centeredMessage(
-                    "No saved logs yet. Use \u{201C}Export CSV\u{201D} in the Standard Logger after a run to save one here.",
+                    "No saved logs yet. Use \u{201C}Export CSV\u{201D} in the Standard or HSL Logger after a run to save one here.",
                     systemImage: "doc.text.magnifyingglass"
                 )
             } else {
@@ -112,7 +112,7 @@ struct LogViewerView: View {
                 at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey], options: [.skipsHiddenFiles]
             )
             files = urls
-                .filter { $0.lastPathComponent.hasPrefix("GETMobile_DIDLog_") && $0.pathExtension.lowercased() == "csv" }
+                .filter { ($0.lastPathComponent.hasPrefix("GETMobile_DIDLog_") || $0.lastPathComponent.hasPrefix("GETMobile_HSL_")) && $0.pathExtension.lowercased() == "csv" }
                 .compactMap { url -> SavedLogFile? in
                     let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
                     return SavedLogFile(

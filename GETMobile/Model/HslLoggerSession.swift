@@ -238,7 +238,8 @@ final class HslLoggerSession: ObservableObject {
             csv += row + "\n"
         }
         let name = "GETMobile_HSL_\(timestampFileName(start)).csv"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        // Documents (not temp) so the Log Viewer can find it after relaunch.
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
         try csv.data(using: .utf8)?.write(to: url, options: .atomic)
         logFileURL = url
         return url

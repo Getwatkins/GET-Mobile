@@ -27,7 +27,7 @@ struct GaugeSlotCardView: View {
         }
         .buttonStyle(.plain)
         .sheet(isPresented: $showVariablePicker, onDismiss: {
-            session.endGaugeSelection()
+            session.endGaugeSelection(slot)
         }) {
             VariablePickerView(slot: slot) {
                 showVariablePicker = false
@@ -95,7 +95,7 @@ struct GaugeSlotCardView: View {
 
 }
 
-private struct VariablePickerView: View {
+struct VariablePickerView: View {
     @ObservedObject var slot: GaugeSlot
     let onSelection: () -> Void
 

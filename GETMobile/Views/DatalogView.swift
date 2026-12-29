@@ -98,7 +98,7 @@ struct DatalogView: View {
 
             HStack(spacing: 10) {
                 Button {
-                    if logger.isRunning { logger.stop() } else { logger.start() }
+                    if logger.isRunning { logger.stop() } else { shareURL = nil; logger.start() }
                 } label: {
                     Label(logger.isStarting ? "Starting HSL..." : (logger.isRunning ? "Stop Logging" : "Start Logging"), systemImage: logger.isRunning ? "stop.fill" : "record.circle")
                         .frame(maxWidth: .infinity)
@@ -201,6 +201,7 @@ struct DatalogView: View {
                 Button("Clear", role: .destructive) {
                     logger.stop()
                     logger.clear()
+                    shareURL = nil
                 }
                 .padding(.horizontal, 14)
             }

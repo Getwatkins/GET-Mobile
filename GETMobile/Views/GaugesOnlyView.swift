@@ -24,6 +24,22 @@ struct GaugesOnlyView: View {
     }
 
     var body: some View {
+        ZStack {
+            if session.style == .sport {
+                SportGaugesView(session: session)
+            } else {
+                standardGauges
+            }
+        }
+        .background(GETTheme.background.ignoresSafeArea())
+        .navigationTitle("Gauges")
+        .navigationBarTitleDisplayMode(.inline)
+        .withTopLogo()
+        // Stop polling when leaving Gauges so it can't race the next screen.
+        .onDisappear { session.stopLive() }
+    }
+
+    private var standardGauges: some View {
         GeometryReader { outerGeo in
         ScrollView {
             VStack(spacing: 16) {
@@ -60,9 +76,10 @@ struct GaugesOnlyView: View {
 
                     HStack(spacing: 8) {
                         Text("Gauge style:").foregroundColor(.gray).font(.system(size: 13))
-                        Toggle(session.isDigitalStyle ? "Digital" : "Needle", isOn: $session.isDigitalStyle)
-                            .toggleStyle(.button)
-                            .tint(GETTheme.amber)
+                        Picker("Gauge style", selection: $session.style) {
+                            ForEach(DashStyle.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .tint(GETTheme.amber)
                     }
                     .padding(.vertical, 8)
                     .padding(.horizontal, 12)
@@ -96,20 +113,6 @@ struct GaugesOnlyView: View {
             }
             .padding(.bottom, 24)
         }
-        }
-        .background(GETTheme.background.ignoresSafeArea())
-        .navigationTitle("Gauges")
-        .navigationBarTitleDisplayMode(.inline)
-        .withTopLogo()
-        .onDisappear {
-            // Navigating away no longer means "the user tapped Stop Live" the
-            // way it implicitly did when this was one long scrolling screen -
-            // Gauges is now its own destination the user can leave mid-poll.
-            // Stop here so a live cycle can't keep running in the background
-            // and racing the next thing they open (Logging/Flash already
-            // guard against this via isHslActive, but this closes the gap
-            // sooner instead of relying on that alone).
-            session.stopLive()
         }
     }
 

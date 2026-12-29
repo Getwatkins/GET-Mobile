@@ -87,6 +87,11 @@ final class GaugeSlot: ObservableObject, Identifiable {
     }
 }
 
+enum DashStyle: String, CaseIterable, Identifiable {
+    case needle = "Needle", digital = "Digital", sport = "SQ5 Sport"
+    var id: String { rawValue }
+}
+
 /// Orchestrates the 6 gauge slots and the live-read loop. Doesn't know or
 /// care which of the 3 transports (ESP32 bridge, ELM327 WiFi, ELM327 BLE)
 /// is actually connected - whichever one succeeds gets attached after the
@@ -98,7 +103,13 @@ final class GaugeSessionViewModel: ObservableObject {
     /// Which ECU family the gauges/catalog are currently set up for.
     @Published private(set) var family: EcuFamily = EcuFamily.current
     @Published var isLive = false
-    @Published var isDigitalStyle = false
+    @Published var style = DashStyle(rawValue: UserDefaults.standard.string(forKey: "GETMobile.dashStyle") ?? "") ?? .needle {
+        didSet { UserDefaults.standard.set(style.rawValue, forKey: "GETMobile.dashStyle") }
+    }
+    var isDigitalStyle: Bool {
+        get { style == .digital }
+        set { style = newValue ? .digital : .needle }
+    }
     @Published var lastError: String?
     @Published var isDemoMode = false
     @Published private(set) var isSelectingGauge = false
@@ -128,7 +139,14 @@ final class GaugeSessionViewModel: ObservableObject {
     private static let liveRequestTimeoutSeconds: Double = 1.5
 
     init() {
-        self.slots = EcuFamily.current.defaultGaugeNames.map { GaugeSlot(defaultName: $0) }
+        self.slots = Self.savedNames(for: .current).map { GaugeSlot(defaultName: $0) }
+    }
+
+    private static func gaugeKey(_ family: EcuFamily) -> String { "GETMobile.gauges.\(family.rawValue)" }
+
+    /// The user's saved layout, or the family defaults on first launch.
+    private static func savedNames(for family: EcuFamily) -> [String] {
+        UserDefaults.standard.stringArray(forKey: gaugeKey(family)) ?? family.defaultGaugeNames
     }
 
     /// Switches the whole app to another ECU family: persists the choice (which
@@ -140,7 +158,7 @@ final class GaugeSessionViewModel: ObservableObject {
         stopLive()
         EcuFamily.current = newFamily
         family = newFamily
-        slots = newFamily.defaultGaugeNames.map { GaugeSlot(defaultName: $0) }
+        slots = Self.savedNames(for: newFamily).map { GaugeSlot(defaultName: $0) }
         lastError = nil
     }
 
@@ -199,8 +217,14 @@ final class GaugeSessionViewModel: ObservableObject {
         isSelectingGauge = true
     }
 
-    func endGaugeSelection() {
+    /// Saves only the slot the user just edited, so demo-mode filler never gets stored.
+    func endGaugeSelection(_ slot: GaugeSlot) {
         isSelectingGauge = false
+        guard let index = slots.firstIndex(where: { $0.id == slot.id }) else { return }
+        var names = Self.savedNames(for: family)
+        guard names.indices.contains(index) else { return }
+        names[index] = slot.selectedEntry?.name ?? "" // "" = none
+        UserDefaults.standard.set(names, forKey: Self.gaugeKey(family))
     }
 
     func stopLive() {
