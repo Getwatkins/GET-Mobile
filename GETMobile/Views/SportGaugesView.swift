@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Landscape sport dashboard: two large swoosh dials flanking four curved bars.
+/// Landscape sport dashboard: two large swoosh dials flanking four readouts.
 /// Slot 2 is the left dial, slot 3 the right; tap any gauge to change it.
 struct SportGaugesView: View {
     @ObservedObject var session: GaugeSessionViewModel
@@ -13,11 +13,11 @@ struct SportGaugesView: View {
                 topBar
                 if session.slots.count >= 6 {
                     HStack(spacing: 8) {
-                        tile(1, style: .leftDial).frame(width: geo.size.width * 0.34)
+                        tile(1, style: .leftDial).frame(width: geo.size.width * 0.36)
                         VStack(spacing: 4) {
                             ForEach([0, 3, 4, 5], id: \.self) { tile($0, style: .bar) }
                         }
-                        tile(2, style: .rightDial).frame(width: geo.size.width * 0.34)
+                        tile(2, style: .rightDial).frame(width: geo.size.width * 0.36)
                     }
                 }
                 if let error = session.lastError {
@@ -46,9 +46,8 @@ struct SportGaugesView: View {
             Button("Exit Sport") { session.style = .digital }
                 .foregroundColor(.gray)
             Spacer()
-            Text("SQ5")
-                .font(.system(size: 24, weight: .heavy).italic())
-                .tracking(3)
+            Text("Sport Gauges")
+                .font(.system(size: 22, weight: .heavy).italic())
                 .foregroundColor(.white)
             if session.isDemoMode {
                 Text("DEMO").font(.caption.bold()).foregroundColor(GETTheme.amber)
@@ -100,10 +99,7 @@ private struct SportTile: View {
     private var name: String { slot.gaugeLabel.isEmpty ? "Tap to select" : slot.gaugeLabel }
 
     var body: some View {
-        Group {
-            if style == .bar { bar } else { dial }
-        }
-        .animation(.easeOut(duration: 0.25), value: fraction)
+        if style == .bar { readout } else { dial }
     }
 
     private var dial: some View {
@@ -111,6 +107,7 @@ private struct SportTile: View {
         return ZStack {
             Swoosh(fraction: 1).fill(Color(white: 0.14)).scaleEffect(x: flip)
             Swoosh(fraction: fraction).fill(glow)
+                .animation(.easeOut(duration: 0.25), value: fraction)
                 .shadow(color: Self.red.opacity(0.8), radius: 8)
                 .scaleEffect(x: flip)
             VStack(spacing: 0) {
@@ -129,24 +126,21 @@ private struct SportTile: View {
         .aspectRatio(1, contentMode: .fit)
     }
 
-    private var bar: some View {
-        VStack(spacing: 1) {
-            HStack(alignment: .lastTextBaseline) {
-                Text(name).font(.caption).foregroundColor(.gray).lineLimit(1)
-                Spacer()
+    private var readout: some View {
+        VStack(spacing: 0) {
+            Text(name)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(.gray)
+                .lineLimit(1).minimumScaleFactor(0.7)
+            HStack(alignment: .lastTextBaseline, spacing: 4) {
                 Text(valueText)
-                    .font(.system(size: 22, weight: .medium).italic().monospacedDigit())
+                    .font(.system(size: 36, weight: .medium).italic().monospacedDigit())
                     .foregroundColor(.white)
-                Text(slot.gaugeUnit).font(.caption2).foregroundColor(.gray)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                Text(slot.gaugeUnit).font(.system(size: 15)).foregroundColor(.gray)
             }
-            ZStack {
-                Sweep().stroke(Color(white: 0.16), style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                Sweep().trim(from: 0, to: fraction)
-                    .stroke(glow, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-            }
-            .frame(height: 16)
         }
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -168,19 +162,9 @@ private struct Swoosh: Shape {
         var path = Path()
         guard fraction > 0 else { return path }
         let outside: [CGPoint] = steps.map { point($0, outer) }
-        let inside: [CGPoint] = steps.reversed().map { point($0, outer - 4 - outer * 0.2 * $0) }
+        let inside: [CGPoint] = steps.reversed().map { point($0, outer - 6 - outer * 0.27 * $0) }
         path.addLines(outside + inside)
         path.closeSubpath()
-        return path
-    }
-}
-
-private struct Sweep: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: 3, y: rect.maxY - 3))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX - 3, y: 4),
-                          control: CGPoint(x: rect.width * 0.35, y: 2))
         return path
     }
 }

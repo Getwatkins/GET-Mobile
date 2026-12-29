@@ -74,6 +74,7 @@ final class PerformanceSession: ObservableObject {
     @Published private(set) var rolling = false
     @Published private(set) var rollingStartTime: Double?
     @Published private(set) var lastRolling: Double?
+    @Published private(set) var lastZeroTo60: Double?   // stays on screen until the next 0-60
     @Published private(set) var bestRolling: Double?
     @Published private(set) var launchTime: Double?      // reference time for live ET (seconds, reference-date clock)
     @Published private(set) var sampleRate: Double = 0   // Hz
@@ -98,6 +99,8 @@ final class PerformanceSession: ObservableObject {
     private var rateWindow: [Double] = []
     private var pollTask: Task<Void, Never>?
     private var ownsEcu = false
+    private var runID: UUID?            // history record of the run in progress
+    private var runSixtyTo130: Double?
     private let historyKey = "perf.history.v1"
 
     init() {
@@ -131,6 +134,8 @@ final class PerformanceSession: ObservableObject {
 
     func stop() {
         guard running else { return }
+        if launch.phase == .running { saveRun(launch.results); persist() }
+        runID = nil
         gps.stop()
         pollTask?.cancel(); pollTask = nil
         releaseEcu()
@@ -144,18 +149,19 @@ final class PerformanceSession: ObservableObject {
     func resetRun() {
         let wasRunning = running
         resetTrackers()
-        results = PerfResults(); trace = []; lastRolling = nil; launchTime = nil
+        results = PerfResults(); trace = []; lastRolling = nil; lastZeroTo60 = nil; launchTime = nil
         _ = wasRunning
     }
 
     func clearHistory() {
-        history = []; bestRolling = nil
+        history = []; bestRolling = nil; lastRolling = nil; lastZeroTo60 = nil; runID = nil
         UserDefaults.standard.removeObject(forKey: historyKey)
     }
 
     private func resetTrackers() {
         launch = LaunchTracker(); launch.rollout = rollout
         rollingTracker.reset()
+        runID = nil; runSixtyTo130 = nil
         recent = []; rateWindow = []
         rolling = false; rollingStartTime = nil; phase = .waiting; sampleRate = 0
     }
@@ -267,7 +273,12 @@ final class PerformanceSession: ObservableObject {
             lastRolling = t
             results.sixtyTo130 = t
             if bestRolling == nil || t < bestRolling! { bestRolling = t }
-            saveRecord(PerfResults(zeroTo60: nil, sixtyTo130: t, marks: [], peakG: 0, topSpeedMph: speedMph))
+            if launch.phase == .running {
+                runSixtyTo130 = t       // part of this standing-start run
+                saveRun(launch.results)
+            } else {
+                insert(PerfResults(zeroTo60: nil, sixtyTo130: t, marks: [], peakG: 0, topSpeedMph: speedMph))
+            }
         }
         rolling = rollingTracker.isTiming
         rollingStartTime = rollingTracker.startT
@@ -277,6 +288,7 @@ final class PerformanceSession: ObservableObject {
         phase = launch.phase
         switch event {
         case .started:
+            runID = nil; runSixtyTo130 = nil
             trace = []
             results = launch.results
             results.sixtyTo130 = lastRolling
@@ -285,8 +297,11 @@ final class PerformanceSession: ObservableObject {
             results = res
             results.sixtyTo130 = lastRolling
             launchTime = nil
-            saveRecord(res)
+            saveRun(res)
+            runID = nil
         case .discarded:
+            // False start: drop anything saved for it.
+            if let id = runID { history.removeAll { $0.id == id }; persist(); runID = nil }
             launchTime = nil
             results = launch.results
         case .none:
@@ -295,16 +310,41 @@ final class PerformanceSession: ObservableObject {
                 results.sixtyTo130 = lastRolling
                 launchTime = launch.tRef
                 trace.append(s)
+                saveRun(launch.results) // save as soon as each time is reached
             }
         }
+        if let t = launch.results.zeroTo60, launch.phase == .running { lastZeroTo60 = t }
     }
 
     // MARK: History
 
-    private func saveRecord(_ r: PerfResults) {
+    /// Creates or updates the current run's record. Writes only when a new time appears.
+    private func saveRun(_ results: PerfResults) {
+        var r = results
+        r.sixtyTo130 = runSixtyTo130
         guard !r.isEmpty else { return }
-        history.insert(PerfRecord(date: Date(), source: source.rawValue, rollout: rollout, results: r), at: 0)
+        if let id = runID, let i = history.firstIndex(where: { $0.id == id }) {
+            let old = history[i].results
+            history[i].results = r
+            if old.zeroTo60 != r.zeroTo60 || old.sixtyTo130 != r.sixtyTo130
+                || old.marks.count != r.marks.count || launch.phase != .running {
+                persist()
+            }
+        } else {
+            runID = insert(r)
+        }
+    }
+
+    @discardableResult
+    private func insert(_ r: PerfResults) -> UUID {
+        let record = PerfRecord(date: Date(), source: source.rawValue, rollout: rollout, results: r)
+        history.insert(record, at: 0)
         if history.count > 200 { history.removeLast(history.count - 200) }
+        persist()
+        return record.id
+    }
+
+    private func persist() {
         if let data = try? JSONEncoder().encode(history) {
             UserDefaults.standard.set(data, forKey: historyKey)
         }
@@ -314,6 +354,8 @@ final class PerformanceSession: ObservableObject {
         guard let data = UserDefaults.standard.data(forKey: historyKey),
               let h = try? JSONDecoder().decode([PerfRecord].self, from: data) else { return }
         history = h
+        lastZeroTo60 = h.compactMap { $0.results.zeroTo60 }.first   // newest first
+        lastRolling = h.compactMap { $0.results.sixtyTo130 }.first
         bestRolling = h.compactMap { $0.results.sixtyTo130 }.min()
     }
 

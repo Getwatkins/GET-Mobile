@@ -88,8 +88,14 @@ final class GaugeSlot: ObservableObject, Identifiable {
 }
 
 enum DashStyle: String, CaseIterable, Identifiable {
-    case needle = "Needle", digital = "Digital", sport = "SQ5 Sport"
+    case needle = "Needle", digital = "Digital", sport = "Sport Gauges"
     var id: String { rawValue }
+
+    static var saved: DashStyle {
+        let stored = UserDefaults.standard.string(forKey: "GETMobile.dashStyle") ?? ""
+        if stored == "SQ5 Sport" { return .sport } // name used by the previous build
+        return DashStyle(rawValue: stored) ?? .needle
+    }
 }
 
 /// Orchestrates the 6 gauge slots and the live-read loop. Doesn't know or
@@ -103,7 +109,7 @@ final class GaugeSessionViewModel: ObservableObject {
     /// Which ECU family the gauges/catalog are currently set up for.
     @Published private(set) var family: EcuFamily = EcuFamily.current
     @Published var isLive = false
-    @Published var style = DashStyle(rawValue: UserDefaults.standard.string(forKey: "GETMobile.dashStyle") ?? "") ?? .needle {
+    @Published var style = DashStyle.saved {
         didSet { UserDefaults.standard.set(style.rawValue, forKey: "GETMobile.dashStyle") }
     }
     var isDigitalStyle: Bool {

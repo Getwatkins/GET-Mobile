@@ -139,7 +139,7 @@ struct PerformanceView: View {
         VStack(spacing: 12) {
             TimelineView(.periodic(from: .now, by: 0.05)) { ctx in
                 statCard(title: "0 – 60 mph",
-                         value: perf.results.zeroTo60,
+                         value: perf.results.zeroTo60 ?? (perf.phase == .running ? nil : perf.lastZeroTo60),
                          live: perf.results.zeroTo60 == nil && perf.speedMph < 60 ? liveElapsed(ctx.date) : nil,
                          best: perf.best060,
                          hint: "Launch from a standstill")
